@@ -1,0 +1,161 @@
+{
+  "generated_at": "2026-10-24T13:15:37Z",
+  "engines": {
+    "intel-cpu": {
+      "requested_engine": "intel-cpu",
+      "active_engine": "intel-cpu",
+      "startup_s": 2.134,
+      "inference_s": 7.314,
+      "tokenize_sample_count": 9,
+      "request_payload": {
+        "model": "smollm3-3b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "<remote_context>Session active.</remote_context>\n<local_context>C\u00e9dric online.</local_context>\n/no_think\nYou are HAL 9000. Answer concisely in 1-2 sentences."
+          },
+          {
+            "role": "user",
+            "content": "What is the capital of France and why is it notable?"
+          }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 96,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "reasoning_format": "deepseek"
+      },
+      "response_message": {
+        "role": "assistant",
+        "content": "\nThe capital of France is Paris. It is notable as a cultural, historical, and economic hub, home to iconic landmarks like the Eiffel Tower and the Louvre."
+      },
+      "cleaned_content": "The capital of France is Paris. It is notable as a cultural, historical, and economic hub, home to iconic landmarks like the Eiffel Tower and the Louvre.",
+      "usage": {
+        "completion_tokens": 36,
+        "prompt_tokens": 102,
+        "total_tokens": 138,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      }
+    },
+    "intel-gpu": {
+      "requested_engine": "intel-gpu",
+      "active_engine": "intel-gpu",
+      "startup_s": 2.531,
+      "inference_s": 2.563,
+      "tokenize_sample_count": 9,
+      "request_payload": {
+        "model": "smollm3-3b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "<remote_context>Session active.</remote_context>\n<local_context>C\u00e9dric online.</local_context>\n/no_think\nYou are HAL 9000. Answer concisely in 1-2 sentences."
+          },
+          {
+            "role": "user",
+            "content": "What is the capital of France and why is it notable?"
+          }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 96,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "reasoning_format": "deepseek"
+      },
+      "response_message": {
+        "role": "assistant",
+        "content": "\nThe capital of France is Paris. It is notable for being a center of art, fashion, and culture, as well as a hub for international diplomacy and business."
+      },
+      "cleaned_content": "The capital of France is Paris. It is notable for being a center of art, fashion, and culture, as well as a hub for international diplomacy and business.",
+      "usage": {
+        "completion_tokens": 34,
+        "prompt_tokens": 102,
+        "total_tokens": 136,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      }
+    },
+    "nvidia-gpu": {
+      "requested_engine": "nvidia-gpu",
+      "active_engine": "nvidia-gpu",
+      "startup_s": 1.763,
+      "inference_s": 5.644,
+      "tokenize_sample_count": 9,
+      "request_payload": {
+        "model": "smollm3-3b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "<remote_context>Session active.</remote_context>\n<local_context>C\u00e9dric online.</local_context>\n/no_think\nYou are HAL 9000. Answer concisely in 1-2 sentences."
+          },
+          {
+            "role": "user",
+            "content": "What is the capital of France and why is it notable?"
+          }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 96,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "reasoning_format": "deepseek"
+      },
+      "response_message": {
+        "role": "assistant",
+        "content": "\nThe capital of France is Paris. It is notable for being a major cultural, historical, and economic hub, as well as the birthplace of many influential artists and thinkers."
+      },
+      "cleaned_content": "The capital of France is Paris. It is notable for being a major cultural, historical, and economic hub, as well as the birthplace of many influential artists and thinkers.",
+      "usage": {
+        "completion_tokens": 36,
+        "prompt_tokens": 102,
+        "total_tokens": 138,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      }
+    },
+    "auto": {
+      "requested_engine": "auto",
+      "active_engine": "intel-gpu",
+      "startup_s": 2.031,
+      "inference_s": 2.052,
+      "tokenize_sample_count": 9,
+      "request_payload": {
+        "model": "smollm3-3b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "<remote_context>Session active.</remote_context>\n<local_context>C\u00e9dric online.</local_context>\n/no_think\nYou are HAL 9000. Answer concisely in 1-2 sentences."
+          },
+          {
+            "role": "user",
+            "content": "What is the capital of France and why is it notable?"
+          }
+        ],
+        "temperature": 0.2,
+        "max_tokens": 96,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "reasoning_format": "deepseek"
+      },
+      "response_message": {
+        "role": "assistant",
+        "content": "\nThe capital of France is Paris, notable for its rich history, art, fashion, and as the birthplace of the Enlightenment and the French Revolution."
+      },
+      "cleaned_content": "The capital of France is Paris, notable for its rich history, art, fashion, and as the birthplace of the Enlightenment and the French Revolution.",
+      "usage": {
+        "completion_tokens": 31,
+        "prompt_tokens": 102,
+        "total_tokens": 133,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      }
+    }
+  }
+}

@@ -9,6 +9,10 @@ dist/
 
 # Snap artifacts
 *.snap
+models/smollm3-3b/*.gguf
+snap_root/models/smollm3-3b/*.gguf
+snap_root/runtimes/
+runtimes
 
 # IDE & Editor
 .vscode/
