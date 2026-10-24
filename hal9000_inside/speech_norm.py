@@ -104,7 +104,7 @@ INVENTED_IDENTITY_PATTERNS = [
 ]
 
 
-def normalize_spoken_text(text: str) -> str:
+def normalize_spoken_text(text: str, capitalize_first: bool = True) -> str:
     """Normalize text intended for spoken delivery:
     - Strips markdown formatting (bold, italic, code blocks, bullet points, headers)
     - Strips brackets, URLs, role tags, quotation marks around full sentences
@@ -139,13 +139,16 @@ def normalize_spoken_text(text: str) -> str:
     text = re.sub(r"^(?:assistant|hal\s*9000|hal|system|user):\s*", "", text, flags=re.IGNORECASE)
 
     # Strip generic LLM boilerplate disclaimers ("As an AI, ", "As an AI language model, ") into HAL 9000 voice
+    had_disclaimer = bool(
+        re.match(r"^(?:as an ai(?: language model| assistant| system)?,?\s*)", text, flags=re.IGNORECASE)
+    )
     text = re.sub(
         r"^(?:as an ai(?: language model| assistant| system)?,?\s*)",
         "",
         text,
         flags=re.IGNORECASE,
     )
-    if text:
+    if text and (capitalize_first or had_disclaimer):
         text = text[0].upper() + text[1:]
 
     # Collapse multiple whitespaces/newlines to single space
@@ -203,76 +206,6 @@ def detect_input_echoing(output_text: str, user_utterance: Optional[str]) -> boo
     if len(u_clean) > 8 and (o_clean.startswith(u_clean) or o_clean.endswith(u_clean)):
         return True
     return False
-
-
-def truncate_to_word_limit(text: str, max_words: int = 20) -> str:
-    """Enforce spoken word ceiling on a local response:
-    - Retains complete sentences within the limit when possible.
-    - Never speaks cut-off fragments.
-    - If the first sentence alone exceeds max_words, returns empty string
-      rather than an incomplete fragment.
-    """
-    cleaned = normalize_spoken_text(text)
-    if not cleaned:
-        return ""
-
-    total_words = count_spoken_words(cleaned)
-    if total_words <= max_words:
-        return cleaned
-
-    # Split into sentences
-    sentences = [s.strip() for s in SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]
-    retained_sentences = []
-    current_word_count = 0
-
-    for s in sentences:
-        s_words = count_spoken_words(s)
-        if current_word_count + s_words <= max_words:
-            retained_sentences.append(s)
-            current_word_count += s_words
-        else:
-            break
-
-    if retained_sentences:
-        return " ".join(retained_sentences)
-
-    return ""
-
-
-def validate_local_response(
-    text: str,
-    max_words: int = 20,
-    fallback: str = "",
-    user_utterance: Optional[str] = None,
-) -> str:
-    """Validate and enforce output safety and word limit for local openings:
-    - Rejects instruction leakage, role labels, input echoing, and invented identities.
-    - Enforces hard 20-word limit without incomplete fragments.
-    - Returns validated text or fallback.
-    """
-    cleaned = normalize_spoken_text(text)
-    if not cleaned:
-        return fallback
-
-    # Check instruction leakage
-    if detect_instruction_leakage(cleaned):
-        return fallback
-
-    # Check invented identity
-    if detect_invented_identity(cleaned):
-        return fallback
-
-    # Check input echoing
-    if detect_input_echoing(cleaned, user_utterance):
-        return fallback
-
-    # Word limit truncation
-    res = truncate_to_word_limit(cleaned, max_words=max_words)
-    if not res and fallback:
-        fb_words = count_spoken_words(fallback)
-        if fb_words <= max_words:
-            return fallback
-    return res
 
 
 def reconcile_continuation(opening: str, continuation: str) -> str:

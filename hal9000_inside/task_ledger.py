@@ -18,6 +18,7 @@ class TaskExecutionStatus(str, enum.Enum):
     PLANNED = "planned"
     RUNNING = "running"
     PARTIAL = "partial"
+    PARTIALLY_SUCCEEDED = "partial"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -60,7 +61,8 @@ class PendingTask:
 class TaskLedger:
     """Thread-safe / async-compatible ledger tracking active and historical tasks."""
 
-    def __init__(self):
+    def __init__(self, memory_store: Optional[Any] = None):
+        self.memory_store = memory_store
         self._tasks: Dict[str, PendingTask] = {}
         self._active_task_id: Optional[str] = None
 
@@ -242,10 +244,57 @@ class TaskLedger:
             t.delivery_status = status
             t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    def cancel_active(self):
+    def cancel_active(self, reason: Optional[str] = None):
         """Cancel current pending work on user interruption."""
         if self._active_task_id:
             t = self.get_task(self._active_task_id)
             if t and t.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING):
                 t.execution_status = TaskExecutionStatus.CANCELLED
+                if reason:
+                    t.limitations = reason
                 t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            elif t and t.delivery_status == TaskDeliveryStatus.NOT_DELIVERED:
+                t.execution_status = TaskExecutionStatus.CANCELLED
+                if reason:
+                    t.limitations = reason
+                t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def get_undelivered_tasks(self) -> List[PendingTask]:
+        """Return all non-cancelled tasks that have not yet been delivered."""
+        return [
+            t
+            for t in self._tasks.values()
+            if t.execution_status != TaskExecutionStatus.CANCELLED
+            and t.delivery_status != TaskDeliveryStatus.DELIVERED
+        ]
+
+    def resolve_task_for_inquiry(self, utterance: str = "") -> Optional[PendingTask]:
+        """Find the best matching pending or completed task for a user follow-up ('did you find it?')."""
+        clean = (utterance or "").lower()
+        # First check if any task topic is explicitly mentioned
+        for t in reversed(list(self._tasks.values())):
+            if t.topic and t.topic.lower() in clean:
+                return t
+        # Next prefer any undelivered non-cancelled task
+        for t in reversed(list(self._tasks.values())):
+            if t.execution_status != TaskExecutionStatus.CANCELLED and t.delivery_status != TaskDeliveryStatus.DELIVERED:
+                return t
+        return self.get_active_task()
+
+    def check_utterance_cancels_task(self, utterance: str) -> Optional[PendingTask]:
+        """Detect if a user utterance explicitly cancels pending work or abandons the topic."""
+        import re
+        clean = (utterance or "").strip().lower()
+        if not clean:
+            return None
+        cancel_patterns = (
+            r"\b(?:never\s*mind|forget\s+(?:about\s+)?(?:that|it|the\s+search|the\s+research)|cancel\s+(?:that|the\s+search|the\s+research|it)|stop\s+searching|don't\s+bother|do\s+not\s+bother|skip\s+(?:that|it)|drop\s+(?:that|it))\b",
+            r"\b(?:let's\s+change\s+the\s+subject|change\s+topic|moving\s+on\s+from\s+that|ignore\s+my\s+previous\s+question)\b",
+        )
+        if any(re.search(p, clean) for p in cancel_patterns):
+            target = self.resolve_task_for_inquiry(utterance)
+            if target and target.delivery_status != TaskDeliveryStatus.DELIVERED:
+                target.execution_status = TaskExecutionStatus.CANCELLED
+                target.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                return target
+        return None

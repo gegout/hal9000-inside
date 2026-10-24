@@ -355,13 +355,16 @@ class LLMClient:
     async def stream_response(
         self,
         messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.7,
         max_tokens: int = 256,
         model: Optional[str] = None,
         reasoning: Optional[Dict[str, Any]] = None,
         provider: Optional[Dict[str, Any]] = None,
+        stop: Optional[List[str]] = None,
+        cancel_scope: Optional[Any] = None,
     ) -> AsyncGenerator[str, None]:
-        """Stream chunks from LLM endpoint."""
+        """Stream chunks from LLM endpoint with incremental SSE consumption and cancellation."""
         if not self.is_configured:
             raise ValueError("LLM API key is not configured.")
 
@@ -382,6 +385,8 @@ class LLMClient:
             "max_tokens": max_tokens,
             "stream": True,
         }
+        if stop:
+            payload["stop"] = stop
         if reasoning is not None:
             payload["reasoning"] = reasoning
         elif self.is_local:
@@ -408,6 +413,8 @@ class LLMClient:
                     raise RuntimeError(f"{prefix} stream error: HTTP {response.status_code} - {err_text}")
 
                 async for line in response.aiter_lines():
+                    if cancel_scope is not None and getattr(cancel_scope, "is_cancelled", False):
+                        break
                     line = line.strip()
                     if not line:
                         continue

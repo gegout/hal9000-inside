@@ -31,7 +31,7 @@ DEFAULT_CONFIG_TOML = """# =====================================================
 [cli]
 auto_mode = true                  # Auto conversation mode with continuous voice detection (false = push-to-talk)
 push_to_talk = false              # Explicit push-to-talk key trigger mode
-combine = true                    # Deprecated flag (SmolLM3 + parallel remote reflection is now always default)
+barge_in = "auto"                 # Hands-free interruption mode: "auto" | "on" | "off"
 local_engine = "auto"             # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
 capture_device = ""               # ALSA capture device name (e.g. "hw:CARD=Talk,DEV=0" or "" for system default)
 playback_device = ""              # ALSA playback device name ("" for system default)
@@ -49,6 +49,7 @@ duration_minutes = 10.0           # Default duration for standalone headless sle
 endpoint = "http://127.0.0.1:8089/v1" # Supervised local SmolLM3 endpoint URL
 model = "smollm3-3b"                  # Local SmolLM3 model ID
 engine = "auto"                       # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
+barge_in = "auto"                     # Hands-free interruption mode: "auto" | "on" | "off"
 system_prompt = "models/hal9000/system_prompt.md" # Markdown file describing the system prompt for HAL 9000
 
 # ------------------------------------------------------------------------------
@@ -107,11 +108,12 @@ local_context_size = 4096
 local_parallel_slots = 1
 local_gpu_layers = 999
 remote_min_cadence_seconds = 30.0
+second_thought_grace_seconds = 2.0
+retrieval_deadline_ms = 250.0
 context_summary_max_tokens = 64
 probe_interval_seconds = 15.0
 probe_timeout_seconds = 2.0
-local_word_limit = 20
-combine_mode = true
+local_word_limit = 48
 
 # Sublayer 4.2: Audio & Voice Activity Detection (VAD)
 [engine.audio]
@@ -124,7 +126,8 @@ vad_min_silence_duration_ms = 900 # Silence duration required to endpoint speech
 vad_min_speech_duration_ms = 150  # Minimum speech duration to qualify as a turn
 half_duplex_cooldown_seconds = 0.6# Mute cooldown period following speech playback
 hpf_cutoff_hz = 100.0             # High-pass filter cutoff frequency in Hz (removes chassis rumble & DC)
-legacy_vad = false                # If true, roll back to legacy unfiltered VAD logic
+barge_in_onset_frames = 3         # Consecutive duplex speech frames required to trigger barge-in
+barge_in_preroll_ms = 450         # Pre-roll duration (ms) preserved when user barges in
 
 # Sublayer 4.3: Cognitive Sleep & Consolidation Budgets
 [engine.sleep]
@@ -155,7 +158,7 @@ stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 da
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
 concurrency = 4                   # Concurrency limit for simultaneous requests
-user_agent = "HAL9000-Inside/0.3.1 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
+user_agent = "HAL9000-Inside/0.6.1 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
 """
 
 
@@ -186,40 +189,9 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
     try:
         with open(resolved_path, "rb") as f:
             user_config = tomllib.load(f)
-        # Parse default config as base dictionary
         default_dict = tomllib.loads(DEFAULT_CONFIG_TOML)
-        merged = _deep_merge(default_dict, user_config)
-        # Safe migration: migrate legacy gemma4 / smollm2 / ports 8336 & 8344 to bundled SmolLM3 defaults
-        migration_notices = []
-        llm_cfg = merged.get("engine", {}).get("llm", {})
-        old_local_url = str(llm_cfg.get("local_base_url", ""))
-        old_local_model = str(llm_cfg.get("local_model", ""))
-        if any(tok in old_local_url for tok in ("8336", "8344")) or any(
-            tok in old_local_model.lower() for tok in ("gemma", "smollm2")
-        ):
-            llm_cfg["local_base_url"] = "http://127.0.0.1:8089/v1"
-            llm_cfg["local_model"] = "smollm3-3b"
-            migration_notices.append(
-                f"Migrated [engine.llm] local model from '{old_local_model}' ({old_local_url}) to bundled 'smollm3-3b' (http://127.0.0.1:8089/v1)."
-            )
-
-        runlocal_cfg = merged.get("cli", {}).get("runlocal", {})
-        old_rl_ep = str(runlocal_cfg.get("endpoint", ""))
-        old_rl_model = str(runlocal_cfg.get("model", ""))
-        if any(tok in old_rl_ep for tok in ("8336", "8344")) or any(
-            tok in old_rl_model.lower() for tok in ("gemma", "smollm2")
-        ):
-            runlocal_cfg["endpoint"] = "http://127.0.0.1:8089/v1"
-            runlocal_cfg["model"] = "smollm3-3b"
-            migration_notices.append(
-                f"Migrated [cli.runlocal] from '{old_rl_model}' ({old_rl_ep}) to bundled 'smollm3-3b' (http://127.0.0.1:8089/v1)."
-            )
-
-        if migration_notices:
-            merged["_migration_notices"] = migration_notices
-        return merged
+        return _deep_merge(default_dict, user_config)
     except Exception as e:
-        # Fall back to default dictionary if file is corrupted or cannot be read
         import logging
         logging.getLogger(__name__).warning(f"Could not parse config from {resolved_path} ({e}), using defaults.")
         return tomllib.loads(DEFAULT_CONFIG_TOML)

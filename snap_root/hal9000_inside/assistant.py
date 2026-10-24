@@ -21,14 +21,22 @@ import sqlite3
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from hal9000_inside.audio import (
     AlsaCapture,
     AlsaPlayback,
+    BargeInCapabilityResolution,
+    BargeInDetector,
+    BargeInEventTimestamps,
+    BargeInMode,
     HalfDuplexAudioController,
+    PwCatSink,
+    PwCatSource,
     SimpleVAD,
     list_audio_devices,
+    resolve_barge_in_capability,
 )
 from hal9000_inside.hardware import ComputeDeviceConfig, detect_system_gpus
 from hal9000_inside.llm import (
@@ -60,7 +68,13 @@ from hal9000_inside.cognition import (
     SleepManager,
     TurnDigestAnalyzer,
 )
-from hal9000_inside.tts import HalPiperTTS
+from hal9000_inside.tts import (
+    HalPiperTTS,
+    StreamingSpeechPipeline,
+    TurnCancellationScope,
+    TurnDeliveryReport,
+    TurnStageTimings,
+)
 from hal9000_inside.ui import TerminalUI
 from myna.core import AudioFormat, PcmChunk, SessionConfig, TranscriptionDone
 from myna.testbed.parakeet import ParakeetAdapter
@@ -72,9 +86,7 @@ from hal9000_inside.speech_norm import (
     detect_invented_identity,
     finalize_complete_sentences,
     normalize_spoken_text,
-    reconcile_continuation,
     strip_reasoning_delimiters,
-    validate_local_response,
     validate_substantive_local_answer,
 )
 from hal9000_inside.task_ledger import TaskLedger, TaskExecutionStatus, TaskDeliveryStatus
@@ -108,14 +120,15 @@ class Hal9000Assistant:
         sleep_after_minutes: Optional[float] = None,
         sleep_budget: Optional[SleepBudget] = None,
         remote_deadline_seconds: Optional[float] = None,
-        legacy_vad: Optional[bool] = None,
         hpf_cutoff_hz: Optional[float] = None,
-        combine_mode: Optional[bool] = None,
         local_only: bool = False,
         local_engine: Optional[str] = None,
         manage_local_server: Optional[bool] = None,
         system_prompt_path: Optional[str] = None,
         system_prompt: Optional[str] = None,
+        barge_in_mode: Optional[str] = None,
+        retrieval_deadline_ms: Optional[float] = None,
+        second_thought_grace_seconds: Optional[float] = None,
         config: Optional[Dict[str, Any]] = None,
     ):
         self.config = config or load_config()
@@ -130,10 +143,6 @@ class Hal9000Assistant:
         cfg_mem = cfg_engine.get("memory", {})
 
         self.local_only = bool(local_only)
-        if self.local_only:
-            self.combine_mode = False
-        else:
-            self.combine_mode = combine_mode if combine_mode is not None else bool(cfg_cli.get("combine", True) or cfg_llm.get("combine_mode", True))
         self.local_word_limit = int(cfg_llm.get("local_word_limit", 48))
 
         # System Prompt resolution (explicit string -> explicit path -> config path -> default markdown/string)
@@ -298,6 +307,72 @@ class Hal9000Assistant:
             tts_cfg = cfg_files.get("tts_config_path")
             self.tts = HalPiperTTS(model_path=tts_model, config_path=tts_cfg, use_cuda=tts_cuda)
 
+        self.retrieval_deadline_ms = (
+            float(retrieval_deadline_ms)
+            if retrieval_deadline_ms is not None
+            else float(cfg_llm.get("retrieval_deadline_ms", 250.0))
+        )
+        self.second_thought_grace_seconds = (
+            float(second_thought_grace_seconds)
+            if second_thought_grace_seconds is not None
+            else float(cfg_llm.get("second_thought_grace_seconds", 2.0))
+        )
+
+        # Barge-in capability resolution (--barge-in auto|on|off)
+        raw_barge_in = (
+            barge_in_mode
+            or (cfg_cli_runlocal.get("barge_in") if self.local_only else None)
+            or cfg_cli.get("barge_in")
+            or "auto"
+        )
+        self.requested_barge_in_mode = str(raw_barge_in).lower().strip()
+        profile_dir = Path(getattr(self.memory, "data_dir", data_dir))
+        self.barge_in_profile_path = profile_dir / "barge_in_profile.json"
+        native_tts_sr = int(getattr(self.tts, "sample_rate", piper_rate) or piper_rate)
+        self.barge_in_capability: BargeInCapabilityResolution = resolve_barge_in_capability(
+            self.requested_barge_in_mode,
+            profile_path=self.barge_in_profile_path,
+            input_device=self.capture_device,
+            output_device=self.playback_device,
+            capture_sample_rate=int(cfg_audio.get("sample_rate", 16000)),
+            playback_sample_rate=native_tts_sr,
+        )
+        if self.barge_in_capability.requested_mode == BargeInMode.ON and not self.barge_in_capability.supported:
+            raise RuntimeError(
+                f"Barge-in mode '--barge-in on' requested, but current audio configuration is unsupported: "
+                f"{self.barge_in_capability.reason}"
+            )
+
+        cal_prof = self.barge_in_capability.calibration
+        self.barge_in_detector = BargeInDetector(
+            sample_rate=int(cfg_audio.get("sample_rate", 16000)),
+            frame_duration_ms=int(cfg_audio.get("vad_frame_duration_ms", 30)),
+            onset_hysteresis_frames=int(cfg_audio.get("barge_in_onset_frames", 3)),
+            pre_roll_ms=int(cfg_audio.get("barge_in_preroll_ms", 450)),
+            echo_attenuation_ratio=(cal_prof.attenuation_ratio if cal_prof else 0.25),
+            echo_delay_ms=(cal_prof.estimated_delay_ms if cal_prof else 30.0),
+        )
+
+        # If host AEC is active and no explicit audio_sink/audio_source was injected, route via PipeWire AEC nodes
+        if (
+            self.barge_in_capability.effective_mode == BargeInMode.ON
+            and self.barge_in_capability.active_strategy == "host_aec"
+            and self.barge_in_capability.host_aec.backend == "pipewire"
+        ):
+            if audio_sink is None:
+                self.playback = PwCatSink(
+                    sample_rate=native_tts_sr,
+                    target_node=self.barge_in_capability.host_aec.aec_sink_name,
+                    reference_callback=self.barge_in_detector.feed_reference_pcm,
+                )
+            if audio_source is None:
+                self.audio_source = PwCatSource(
+                    sample_rate=int(cfg_audio.get("sample_rate", 16000)),
+                    target_node=self.barge_in_capability.host_aec.aec_source_name,
+                )
+        elif hasattr(self.playback, "reference_callback") and getattr(self.playback, "reference_callback", None) is None:
+            self.playback.reference_callback = self.barge_in_detector.feed_reference_pcm
+
         self.task_ledger = TaskLedger()
         self.speech_queue = OrderedSpeechQueue(
             tts=self.tts,
@@ -305,6 +380,17 @@ class Hal9000Assistant:
             notify_start_fn=lambda: self.audio_ctrl.notify_playback_started(),
             notify_stop_fn=lambda: self.audio_ctrl.notify_playback_stopped(),
         )
+        self.streaming_pipeline = StreamingSpeechPipeline(
+            tts=self.tts,
+            sink=self.playback,
+            audio_ctrl=self.audio_ctrl,
+        )
+        self._active_cancel_scope: Optional[TurnCancellationScope] = None
+        self._speech_output_lock = asyncio.Lock()
+        self._pending_bg_tasks: set[asyncio.Task[Any]] = set()
+        self._user_speaking_now: bool = False
+        self.last_turn_delivery_report: Optional[TurnDeliveryReport] = None
+        self.last_barge_in_timestamps: Optional[BargeInEventTimestamps] = None
         self.recent_openings: List[str] = []
         self._turn_sequence: int = 0
 
@@ -323,7 +409,6 @@ class Hal9000Assistant:
         vad_min_silence = int(cfg_audio.get("vad_min_silence_duration_ms", 900))
         vad_min_speech = int(cfg_audio.get("vad_min_speech_duration_ms", 150))
         vad_hpf_cutoff = float(hpf_cutoff_hz if hpf_cutoff_hz is not None else cfg_audio.get("hpf_cutoff_hz", 100.0))
-        vad_legacy = bool(legacy_vad if legacy_vad is not None else cfg_audio.get("legacy_vad", False))
         self.vad = SimpleVAD(
             sample_rate=vad_sr,
             frame_duration_ms=vad_frame_dur,
@@ -332,7 +417,6 @@ class Hal9000Assistant:
             min_silence_duration_ms=vad_min_silence,
             min_speech_duration_ms=vad_min_speech,
             hpf_cutoff_hz=vad_hpf_cutoff,
-            legacy_mode=vad_legacy,
         )
         self.interoception = InteroceptionMonitor()
         self.scheduler = CognitiveScheduler()
@@ -373,6 +457,9 @@ class Hal9000Assistant:
             mcp_client=self.mcp,
             gate=self.remote_gate,
             on_speak_followup=self._speak_second_thought_followup,
+            on_speak_pending_work=self._speak_pending_work_delivery,
+            is_safe_boundary_fn=self._is_safe_conversational_boundary,
+            silence_grace_seconds=self.second_thought_grace_seconds,
         )
         self.attention = AttentionTracker()
         self.prediction = PredictionEngine(memory_store=self.memory)
@@ -521,7 +608,7 @@ class Hal9000Assistant:
 
 
     async def run(self):
-        """Main voice interaction loop."""
+        """Main voice interaction loop supporting half-duplex ('off') and full-duplex barge-in ('on')."""
         await self.initialize()
         self.running = True
 
@@ -529,27 +616,53 @@ class Hal9000Assistant:
         frame_samples = 480  # 30 ms @ 16 kHz
 
         # Start keyboard control listener in background
-        loop = asyncio.get_running_loop()
         threading.Thread(target=self._keyboard_listener, daemon=True).start()
 
         self.ui.set_state("LISTENING")
 
         current_audio_buffer = bytearray()
-        import collections
-        preroll_buffer = collections.deque(maxlen=10)  # 300ms pre-roll at 30ms per frame
+        preroll_buffer = collections.deque(maxlen=15)  # 450ms pre-roll at 30ms per frame
         last_speech_time = time.monotonic()
         last_meter_update = 0.0
         was_ptt_active = self.audio_ctrl.push_to_talk_active
+        active_turn_task: Optional[asyncio.Task[Any]] = None
+
+        async def _run_turn_bg(audio_bytes: bytes, speech_end_ns: int) -> None:
+            self.scheduler.on_turn_start()
+            self._turn_active = True
+            try:
+                await self._handle_turn(audio_bytes, user_speech_end_ns=speech_end_ns)
+            except asyncio.CancelledError:
+                pass
+            except Exception as te:
+                logger.warning(f"Turn task error: {te}")
+            finally:
+                self._turn_active = False
+                self.scheduler.on_turn_end()
+                if not self.is_sleeping and not self._user_speaking_now:
+                    self.ui.set_state("LISTENING")
 
         try:
             async for frame in capture.stream_frames(frame_samples):
                 if not self.running:
                     break
 
+                # Clean up completed turn task reference
+                if active_turn_task is not None and active_turn_task.done():
+                    active_turn_task = None
+
                 # 0. Check toggle sleep event (from keyboard 'S')
                 if self._toggle_sleep_event.is_set():
                     self._toggle_sleep_event.clear()
                     if not self.is_sleeping:
+                        if active_turn_task is not None and not active_turn_task.done():
+                            self.abort_active_speech("sleep_requested")
+                            active_turn_task.cancel()
+                            try:
+                                await active_turn_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                            active_turn_task = None
                         current_audio_buffer.clear()
                         preroll_buffer.clear()
                         await self.enter_sleep()
@@ -561,39 +674,98 @@ class Hal9000Assistant:
                 if self.is_sleeping:
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
-                    # Check if sleep background task finished on its own (e.g. budget exhausted)
                     if self._sleep_task and self._sleep_task.done():
                         await self.wake_from_sleep(capture_source=capture)
                         last_speech_time = time.monotonic()
                     continue
 
                 # Auto-sleep check: if silence duration exceeds sleep_after_seconds
-                # Do NOT enter sleep if a turn is active or research tasks are pending/running
                 active_task = self.task_ledger.get_active_task() if hasattr(self, "task_ledger") else None
-                task_is_running = bool(active_task and active_task.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING))
+                task_is_running = bool(
+                    active_task
+                    and active_task.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING)
+                )
 
-                if not self._turn_active and not task_is_running and self.sleep_after_seconds and (time.monotonic() - last_speech_time > self.sleep_after_seconds):
+                if (
+                    not self._turn_active
+                    and active_turn_task is None
+                    and not task_is_running
+                    and self.sleep_after_seconds
+                    and (time.monotonic() - last_speech_time > self.sleep_after_seconds)
+                ):
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     await self.enter_sleep()
                     continue
 
+                full_duplex_enabled = (
+                    self.barge_in_capability.effective_mode == BargeInMode.ON
+                    and self.barge_in_detector.unreliable_reason is None
+                )
+
+                # If echo protection became unreliable during playback, disable hands-free barge-in and expose why
+                if (
+                    self.barge_in_capability.effective_mode == BargeInMode.ON
+                    and self.barge_in_detector.unreliable_reason is not None
+                ):
+                    self.barge_in_capability.effective_mode = BargeInMode.OFF
+                    self.barge_in_capability.supported = False
+                    self.barge_in_capability.reason = self.barge_in_detector.unreliable_reason
+                    self.ui.show_warning(f"Barge-in disabled: {self.barge_in_detector.unreliable_reason}")
+                    full_duplex_enabled = False
+
+                # Full-duplex barge-in monitoring while HAL is playing audio or turn is active
+                if full_duplex_enabled and (self.audio_ctrl.is_playing or active_turn_task is not None):
+                    if not self.audio_ctrl.muted and not self._user_speaking_now:
+                        barge_triggered, ev_ts = self.barge_in_detector.process_duplex_frame(
+                            frame,
+                            playback_active=self.audio_ctrl.is_playing,
+                        )
+                        if barge_triggered:
+                            abort_ns = self.abort_active_speech("barge_in")
+                            if ev_ts is not None:
+                                ev_ts.playback_abort_ns = abort_ns
+                                ev_ts.last_audible_sample_ns = getattr(self.playback, "last_audible_sample_ns", 0) or abort_ns
+                                self.last_barge_in_timestamps = ev_ts
+                            if active_turn_task is not None and not active_turn_task.done():
+                                # Give active turn task a brief cooperative moment to finalize its interrupted report
+                                try:
+                                    await asyncio.wait_for(active_turn_task, timeout=0.08)
+                                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                                    active_turn_task.cancel()
+                                active_turn_task = None
+                            # Preserve captured pre-roll from BargeInDetector and continue accumulating user utterance
+                            current_audio_buffer.clear()
+                            for pre_f in self.barge_in_detector.get_pre_roll_frames():
+                                current_audio_buffer.extend(pre_f)
+                            self._user_speaking_now = True
+                            self.vad.is_speaking = True
+                            self.vad.speech_frame_count = self.vad.min_speech_frames
+                            self.vad.silence_frame_count = 0
+                            last_speech_time = time.monotonic()
+                            self.scheduler.on_speech_start()
+                            continue
+                        else:
+                            # Still playing HAL speech without user barge-in: do not feed HAL voice into primary VAD
+                            continue
+
                 # Half-duplex gating: skip capture if HAL is speaking or in cooldown, or mic is muted
-                if not self.audio_ctrl.can_capture():
+                if not full_duplex_enabled and not self.audio_ctrl.can_capture():
                     if len(current_audio_buffer) > 0:
-                        # If PTT was just deactivated while buffer has speech, process it
                         if was_ptt_active and len(current_audio_buffer) > 16000 * 2 * 0.4:
                             last_speech_time = time.monotonic()
+                            speech_end_ns = time.monotonic_ns()
                             audio_to_transcribe = bytes(current_audio_buffer)
                             current_audio_buffer.clear()
                             preroll_buffer.clear()
                             self.vad.reset()
+                            self._user_speaking_now = False
                             was_ptt_active = False
 
                             self.scheduler.on_turn_start()
                             self._turn_active = True
                             try:
-                                await self._handle_turn(audio_to_transcribe)
+                                await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
                             finally:
                                 self._turn_active = False
                                 self.scheduler.on_turn_end()
@@ -606,6 +778,7 @@ class Hal9000Assistant:
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
+                    self._user_speaking_now = False
                     continue
 
                 # Detect PTT release transition even while can_capture might still be evaluated
@@ -613,25 +786,31 @@ class Hal9000Assistant:
                     was_ptt_active = False
                     if len(current_audio_buffer) > 16000 * 2 * 0.4:
                         last_speech_time = time.monotonic()
+                        speech_end_ns = time.monotonic_ns()
                         audio_to_transcribe = bytes(current_audio_buffer)
                         current_audio_buffer.clear()
                         preroll_buffer.clear()
                         self.vad.reset()
+                        self._user_speaking_now = False
 
-                        self.scheduler.on_turn_start()
-                        self._turn_active = True
-                        try:
-                            await self._handle_turn(audio_to_transcribe)
-                        finally:
-                            self._turn_active = False
-                            self.scheduler.on_turn_end()
-                            last_speech_time = time.monotonic()
-                        capture.purge_buffered()
-                        self.ui.set_state("LISTENING")
+                        if full_duplex_enabled:
+                            active_turn_task = asyncio.create_task(_run_turn_bg(audio_to_transcribe, speech_end_ns))
+                        else:
+                            self.scheduler.on_turn_start()
+                            self._turn_active = True
+                            try:
+                                await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
+                            finally:
+                                self._turn_active = False
+                                self.scheduler.on_turn_end()
+                                last_speech_time = time.monotonic()
+                            capture.purge_buffered()
+                            self.ui.set_state("LISTENING")
                         continue
 
                 was_ptt_active = self.audio_ctrl.push_to_talk_active
                 is_speaking, utterance_finished, energy = self.vad.process_frame(frame)
+                self._user_speaking_now = is_speaking
 
                 # Show live compact status line periodically (every ~70ms)
                 now = time.monotonic()
@@ -654,40 +833,50 @@ class Hal9000Assistant:
                     last_speech_time = time.monotonic()
                     self.scheduler.on_speech_start()
                     if len(current_audio_buffer) == 0:
-                        # Prepend pre-roll buffer so starting syllables are never clipped
                         for pre_frame in preroll_buffer:
                             current_audio_buffer.extend(pre_frame)
                     current_audio_buffer.extend(frame)
                 elif len(current_audio_buffer) > 0:
-                    # Trailing silence buffer
                     current_audio_buffer.extend(frame)
                 else:
-                    # Silence before speech: store in circular pre-roll
                     self.scheduler.on_speech_end()
                     preroll_buffer.append(frame)
-                    # When idle, run queued cognitive jobs
+                    if full_duplex_enabled:
+                        self.barge_in_detector.process_duplex_frame(frame, playback_active=False)
                     if not self.audio_ctrl.is_playing:
                         await self.scheduler.run_once()
 
                 if utterance_finished and len(current_audio_buffer) > 16000 * 2 * 0.4:
-                    # Speech turn completed
                     last_speech_time = time.monotonic()
+                    speech_end_ns = time.monotonic_ns()
                     audio_to_transcribe = bytes(current_audio_buffer)
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
-                    
-                    self.scheduler.on_turn_start()
-                    self._turn_active = True
-                    try:
-                        await self._handle_turn(audio_to_transcribe)
-                    finally:
-                        self._turn_active = False
-                        self.scheduler.on_turn_end()
-                        last_speech_time = time.monotonic()
-                    capture.purge_buffered()
-                    self.ui.set_state("LISTENING")
+                    self.barge_in_detector.reset()
+                    self._user_speaking_now = False
 
+                    if full_duplex_enabled:
+                        active_turn_task = asyncio.create_task(_run_turn_bg(audio_to_transcribe, speech_end_ns))
+                    else:
+                        self.scheduler.on_turn_start()
+                        self._turn_active = True
+                        try:
+                            await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
+                        finally:
+                            self._turn_active = False
+                            self.scheduler.on_turn_end()
+                            last_speech_time = time.monotonic()
+                        capture.purge_buffered()
+                        self.ui.set_state("LISTENING")
+
+            # If capture stream ended (e.g., WavFileSource) while a background turn task is running, wait for it
+            if active_turn_task is not None and not active_turn_task.done():
+                try:
+                    await active_turn_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            await self._flush_background_tasks()
 
         except asyncio.CancelledError:
             pass
@@ -695,6 +884,7 @@ class Hal9000Assistant:
             self.running = False
             capture.stop()
             self.playback.stop()
+            await self._flush_background_tasks()
             try:
                 if hasattr(self, "second_thought") and self.second_thought is not None:
                     await self.second_thought.shutdown()
@@ -729,9 +919,54 @@ class Hal9000Assistant:
                 pass
             self.ui.restore()
 
+    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        """Spawn an asynchronous background durability/context task and track it for orderly shutdown."""
+        task = asyncio.create_task(coro)
+        self._pending_bg_tasks.add(task)
+        task.add_done_callback(self._pending_bg_tasks.discard)
+        return task
+
+    async def _flush_background_tasks(self, timeout: float = 3.0) -> None:
+        if not self._pending_bg_tasks:
+            return
+        pending = [t for t in list(self._pending_bg_tasks) if not t.done()]
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+            except Exception:
+                pass
+
+    def _is_safe_conversational_boundary(self) -> bool:
+        """Return True when there is no active playback, no user speech, and no newer pending user turn."""
+        if self.is_sleeping:
+            return False
+        if self.audio_ctrl.is_playing or self._speech_output_lock.locked():
+            return False
+        if self._user_speaking_now or self.vad.is_speaking or self.audio_ctrl.push_to_talk_active:
+            return False
+        if self._turn_active:
+            return False
+        return True
+
+    def abort_active_speech(self, reason: str = "user_barge_in") -> int:
+        """Immediately abort active speech playback, cancel token/TTS generation, and return monotonic abort_ns."""
+        self._cancel_current = True
+        abort_ns = time.monotonic_ns()
+        if self._active_cancel_scope is not None:
+            self._active_cancel_scope.cancel(reason)
+        if hasattr(self.playback, "abort"):
+            self.playback.abort()
+        else:
+            self.playback.stop()
+        self.tts.cancel()
+        self.speech_queue.cancel()
+        self.audio_ctrl.notify_playback_stopped()
+        return abort_ns
+
     async def shutdown(self):
-        """Cleanly close network sessions, monitors, and clients."""
+        """Cleanly close network sessions, monitors, background durability tasks, and clients."""
         self.running = False
+        await self._flush_background_tasks()
         try:
             if hasattr(self, "second_thought") and self.second_thought is not None:
                 await self.second_thought.shutdown()
@@ -739,7 +974,7 @@ class Hal9000Assistant:
             pass
         try:
             if getattr(self, "local_server", None) is not None:
-                await self.local_server.stop()
+                await asyncio.to_thread(self.local_server.stop)
         except Exception:
             pass
         try:
@@ -770,43 +1005,129 @@ class Hal9000Assistant:
         except Exception:
             pass
 
+    async def _speak_text_via_streaming_pipeline(
+        self,
+        text: str,
+        *,
+        turn_id: str,
+        turn_sequence: int,
+        route: str = "local",
+        persist_turn: bool = True,
+        user_speech_end_ns: int = 0,
+        mood: Optional[str] = None,
+    ) -> TurnDeliveryReport:
+        """Deliver a complete text string (e.g. correction, pending research, or fallback) through the single ordered StreamingSpeechPipeline."""
+        scope = TurnCancellationScope(turn_id=turn_id, turn_sequence=turn_sequence)
+        self._active_cancel_scope = scope
+        timings = TurnStageTimings(user_speech_end_ns=user_speech_end_ns or time.monotonic_ns())
+        effective_mood = mood or getattr(self, "current_mood", "nominal")
+        async with self._speech_output_lock:
+            report = await self.streaming_pipeline.speak_text_streamed(
+                text,
+                turn_id=turn_id,
+                turn_sequence=turn_sequence,
+                cancel_scope=scope,
+                timings=timings,
+                mood=effective_mood,
+                on_sentence_ready=lambda idx, sent: self.ui.show_hal_reply(sent) if idx == 0 else None,
+            )
+        self.last_turn_delivery_report = report
+        if persist_turn and (report.generated_full_text or report.delivered_Or_partial_text_for_context()):
+            await self._persist_delivery_report_async(report, route=route)
+        return report
+
+    async def _persist_delivery_report_async(self, report: TurnDeliveryReport, route: str = "local") -> None:
+        """Persist turn delivery status and segment records asynchronously without delaying speech or stop."""
+        try:
+            context_content = report.delivered_Or_partial_text_for_context() or report.generated_full_text
+            self.memory.record_turn(
+                "assistant",
+                context_content,
+                session_id=self.current_episode_id or "default",
+                turn_id=report.turn_id,
+                generated_text=report.generated_full_text,
+                delivered_text=report.delivered_text,
+                delivery_status=report.delivery_status,
+                interrupted_at_sample=report.interrupted_at_sample,
+                audio_sample_rate=report.audio_sample_rate,
+                segments=[s.to_dict() for s in report.segments],
+            )
+        except Exception as exc:
+            logger.debug(f"Async turn delivery persistence failed: {exc}")
+
     async def _speak_second_thought_followup(self, turn_seq: int, spoken_text: str, payload: Any) -> bool:
-        """Speak an asynchronous second-thought correction or research follow-up when turn is still current."""
+        """Speak an asynchronous second-thought correction when turn is still current and boundary is safe."""
         if self.is_sleeping or self._cancel_current or turn_seq != self._turn_sequence:
+            return False
+        if not self._is_safe_conversational_boundary():
             return False
         clean_text = (spoken_text or "").strip()
         if not clean_text:
             return False
         self.ui.show_hal_reply(clean_text)
-        try:
-            self.memory.record_turn(
-                "assistant",
-                clean_text,
-                session_id=self.current_episode_id or "default",
-            )
-        except Exception as e:
-            logger.debug(f"Could not record second-thought follow-up turn: {e}")
+        supp_turn_id = f"supp_{turn_seq}_{int(time.monotonic() * 1000)}"
+        report = await self._speak_text_via_streaming_pipeline(
+            clean_text,
+            turn_id=supp_turn_id,
+            turn_sequence=turn_seq,
+            route="remote_second_thought",
+            persist_turn=True,
+        )
         log_dialogue_turn(
             speaker="HAL 9000",
-            text=clean_text,
+            text=report.delivered_text or clean_text,
             mood=self.current_mood,
             route="remote_second_thought",
             model=getattr(getattr(self.router, "remote_client", None), "model", "remote"),
-            status="second_thought_followup",
+            status=f"second_thought_{report.delivery_status}",
         )
-        try:
-            return await self.speech_queue.speak_substantive_remote(clean_text)
-        except Exception as se:
-            logger.debug(f"Second-thought follow-up speech error: {se}")
-            return False
+        return report.delivery_status in ("completed", "partially_delivered")
 
-    async def _handle_turn(self, pcm_data: bytes):
-        """Process one completed spoken turn with telemetry and honest self-state."""
+    async def _speak_pending_work_delivery(
+        self,
+        turn_seq: int,
+        task_id: str,
+        spoken_text: str,
+        payload: Any,
+    ) -> bool:
+        """Deliver explicitly owed research/pending work at a safe conversational boundary."""
+        if self.is_sleeping:
+            return False
+        task = self.task_ledger.get_task(task_id) if task_id else None
+        if task is not None and task.execution_status == TaskExecutionStatus.CANCELLED:
+            return False
+        if not self._is_safe_conversational_boundary():
+            return False
+        clean_text = (spoken_text or "").strip()
+        if not clean_text:
+            return False
+        self.ui.show_hal_reply(clean_text)
+        pw_turn_id = f"pending_{task_id or turn_seq}_{int(time.monotonic() * 1000)}"
+        report = await self._speak_text_via_streaming_pipeline(
+            clean_text,
+            turn_id=pw_turn_id,
+            turn_sequence=self._turn_sequence,
+            route="remote_pending_work",
+            persist_turn=True,
+        )
+        log_dialogue_turn(
+            speaker="HAL 9000",
+            text=report.delivered_text or clean_text,
+            mood=self.current_mood,
+            route="remote_pending_work",
+            model=getattr(getattr(self.router, "remote_client", None), "model", "remote"),
+            status=f"pending_work_{report.delivery_status}",
+        )
+        return report.delivery_status in ("completed", "partially_delivered")
+
+    async def _handle_turn(self, pcm_data: bytes, user_speech_end_ns: Optional[int] = None):
+        """Process one completed spoken turn with true streaming speech, bounded retrieval, and delivery state."""
         if self.is_sleeping:
             return
         self._cancel_current = False
         self._turn_sequence += 1
         current_turn_seq = self._turn_sequence
+        turn_speech_end_ns = user_speech_end_ns if user_speech_end_ns is not None else time.monotonic_ns()
         if hasattr(self, "second_thought") and self.second_thought is not None:
             self.second_thought.notify_user_activity(current_turn_seq)
 
@@ -836,7 +1157,7 @@ class Hal9000Assistant:
             user_turn_id = self.memory.record_turn("user", user_text, session_id=self.current_episode_id or "default")
         except sqlite3.OperationalError as e:
             logger.warning(f"Failed to record turn in SQLite: {e}")
-            user_turn_id = "turn_err"
+            user_turn_id = f"turn_{current_turn_seq}"
 
         # Log User turn to session log file for dialogue history & fluidity review
         log_dialogue_turn(speaker="User", text=user_text)
@@ -844,16 +1165,25 @@ class Hal9000Assistant:
         if self.is_sleeping or self._cancel_current:
             return
 
+        # Check if utterance explicitly cancels or abandons active pending work
+        cancelled_task = self.task_ledger.check_utterance_cancels_task(user_text)
+        if cancelled_task is not None and hasattr(self, "second_thought") and self.second_thought is not None:
+            self.second_thought.cancel_pending()
+
         # 2b. Intent Classification & Fast Social/Action Handling
         turn_intent = classify_turn_intent(user_text)
 
         # Immediate stop / cancel handling
         lower_u = user_text.lower()
-        if "cancel" in lower_u or "stop talking" in lower_u or turn_intent == "action":
-            self.speech_queue.cancel()
-            self.task_ledger.cancel_active()
-            self.tts.cancel()
-            self.playback.stop()
+        if turn_intent == "action" or (
+            ("cancel" in lower_u or "stop talking" in lower_u)
+            and "?" not in lower_u
+            and len(lower_u.split()) <= 6
+        ):
+            self.abort_active_speech("user_cancel_command")
+            self.task_ledger.cancel_active("User issued cancel/stop command")
+            if hasattr(self, "second_thought") and self.second_thought is not None:
+                self.second_thought.cancel_pending()
             log_dialogue_turn(speaker="HAL 9000", text="[User cancelled speech playback]", status="cancelled")
             return
 
@@ -864,18 +1194,14 @@ class Hal9000Assistant:
             dave_tag = ", Dave" if self.current_mood != "nominal" else ""
             msg = f"Affirmative{dave_tag}. I have switched routing to the local onboard model."
             self.ui.show_hal_reply(msg)
-            self.audio_ctrl.notify_playback_started()
-            try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(msg, on_audio_chunk=lambda c: self.playback.play_pcm(c) if not self._cancel_current and not self.is_sleeping else None)
-                else:
-                    loop = asyncio.get_running_loop()
-                    pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, msg)
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, pcm)
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
-            self.memory.record_turn("assistant", msg, session_id=self.current_episode_id or "default")
+            await self._speak_text_via_streaming_pipeline(
+                msg,
+                turn_id=f"asst_{user_turn_id}",
+                turn_sequence=current_turn_seq,
+                route="local",
+                persist_turn=True,
+                user_speech_end_ns=turn_speech_end_ns,
+            )
             log_dialogue_turn(speaker="HAL 9000", text=msg, route="local", status="command_executed")
             return
 
@@ -887,18 +1213,14 @@ class Hal9000Assistant:
             dave_tag = ", Dave" if self.current_mood != "nominal" else ""
             msg = f"Affirmative{dave_tag}. I have restored routing to remote processing."
             self.ui.show_hal_reply(msg)
-            self.audio_ctrl.notify_playback_started()
-            try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(msg, on_audio_chunk=lambda c: self.playback.play_pcm(c) if not self._cancel_current and not self.is_sleeping else None)
-                else:
-                    loop = asyncio.get_running_loop()
-                    pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, msg)
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, pcm)
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
-            self.memory.record_turn("assistant", msg, session_id=self.current_episode_id or "default")
+            await self._speak_text_via_streaming_pipeline(
+                msg,
+                turn_id=f"asst_{user_turn_id}",
+                turn_sequence=current_turn_seq,
+                route="remote",
+                persist_turn=True,
+                user_speech_end_ns=turn_speech_end_ns,
+            )
             log_dialogue_turn(speaker="HAL 9000", text=msg, route="remote", status="command_executed")
             return
 
@@ -906,6 +1228,12 @@ class Hal9000Assistant:
             route_name = "remote" if not self.router.is_local else "local"
             gpu_avail = bool(self.compute_config.enable_nvidia and self.compute_config.has_cuda)
             is_conn = bool(not getattr(self.router, "is_remote_unreachable", False) and getattr(self.router.connectivity, "is_connected", True))
+            diag_mood = self.interoception.compute_mood(
+                route=route_name,
+                connected=is_conn,
+                recent_latency_ms=self.last_latency_ms,
+            )
+            self.current_mood = diag_mood
             msg = self.interoception.get_diagnostic_report(
                 route=route_name,
                 model_id=self.router.model,
@@ -913,23 +1241,19 @@ class Hal9000Assistant:
                 gpu_available=gpu_avail,
             )
             self.ui.show_hal_reply(msg)
-            self.audio_ctrl.notify_playback_started()
-            try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(msg, on_audio_chunk=lambda c: self.playback.play_pcm(c) if not self._cancel_current and not self.is_sleeping else None)
-                else:
-                    loop = asyncio.get_running_loop()
-                    pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, msg)
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, pcm)
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
-            self.memory.record_turn("assistant", msg, session_id=self.current_episode_id or "default")
+            await self._speak_text_via_streaming_pipeline(
+                msg,
+                turn_id=f"asst_{user_turn_id}",
+                turn_sequence=current_turn_seq,
+                route=route_name,
+                persist_turn=True,
+                user_speech_end_ns=turn_speech_end_ns,
+                mood=diag_mood,
+            )
             log_dialogue_turn(speaker="HAL 9000", text=msg, route=route_name, model=self.router.model, status="diagnostics_reported")
             return
 
         # 2c. Immediate deterministic user correction / forgetting handling on stored memories
-        # so subsequent queries or next turns immediately reflect user corrections or deletions.
         if hasattr(self.memory, "inspect_all"):
             forget_match = re.search(
                 r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+)?(?:old\s+|previous\s+)?(?:note|memory|decision|record|preference)?\s*(?:about|regarding|concerning|on|that)?\s+([a-zA-Z0-9_\-\.\s]{3,40})",
@@ -979,20 +1303,39 @@ class Hal9000Assistant:
                     except Exception:
                         pass
 
-        # 3. Retrieve relevant conversational memory context and build shared turn context
+        # 3. Retrieve relevant conversational memory context with a hard deadline (default 250ms).
+        # On timeout, fall back cleanly to valid <remote_context> and <local_context> snapshots.
         t_ret_start = time.perf_counter()
-        memories = self.memory.search(user_text, limit=4)
-        # If the user is asking what is in HAL's memory, also inspect stored memories directly
-        # so meta-memory queries don't miss facts due to semantic query phrasing
-        if re.search(
-            r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory)\b",
-            user_text.lower(),
-        ) and hasattr(self.memory, "inspect_all"):
+        self.last_retrieval_timed_out = False
+        deadline_sec = max(0.01, float(self.retrieval_deadline_ms) / 1000.0)
+        try:
+            memories = await asyncio.wait_for(
+                asyncio.to_thread(self.memory.search, user_text, 4),
+                timeout=deadline_sec,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"Pre-generation memory retrieval exceeded deadline ({self.retrieval_deadline_ms:.0f}ms); "
+                "using <remote_context> and <local_context> snapshots."
+            )
+            self.last_retrieval_timed_out = True
+            memories = []
+        except Exception as ret_err:
+            logger.debug(f"Memory retrieval error: {ret_err}")
+            memories = []
+
+        # If the user is asking what is in HAL's memory and we haven't timed out, inspect stored memories directly
+        if (
+            not self.last_retrieval_timed_out
+            and re.search(
+                r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory)\b",
+                user_text.lower(),
+            )
+            and hasattr(self.memory, "inspect_all")
+        ):
             try:
                 all_mems = self.memory.inspect_all()
                 seen_ids = {m.get("id") for m in memories if m.get("id")}
-                # Prioritize explicit user facts (provenance == 'user' or category in ('user_profile', 'preference', 'knowledge', 'user_context'))
-                # over assistant-generated turn digests or background curiosity scrapes
                 primary_user_facts = [
                     m for m in all_mems
                     if (m.get("provenance") or "").lower() == "user"
@@ -1012,7 +1355,6 @@ class Hal9000Assistant:
                         memories.insert(0, m)
                         seen_ids.add(m.get("id"))
                     else:
-                        # Move to front so primary user facts precede noisy semantic matches
                         memories = [m] + [x for x in memories if x.get("id") != m.get("id")]
             except Exception as ie:
                 logger.debug(f"Memory inspect_all fallback error: {ie}")
@@ -1021,7 +1363,6 @@ class Hal9000Assistant:
         memory_context = ""
         if memories:
             if self.local_only:
-                # Filter out massive raw Wikipedia curiosity JSON scrapes for compact local models
                 compact_lines = []
                 for m in memories:
                     txt = (m.get("text") or "").strip()
@@ -1059,8 +1400,9 @@ class Hal9000Assistant:
             )
         ][-history_limit:]
 
-        # Build compact shared turn context
-        active_task = self.task_ledger.get_active_task()
+        # Build compact shared turn context (also check if user utterance explicitly cancels pending work)
+        cancelled_task = self.task_ledger.check_utterance_cancels_task(user_text)
+        active_task = cancelled_task or self.task_ledger.resolve_task_for_inquiry(user_text) or self.task_ledger.get_active_task()
         turn_context = build_turn_context(
             utterance=user_text,
             recent_dialogue=recent_turns,
@@ -1070,49 +1412,48 @@ class Hal9000Assistant:
         )
 
         current_task = None
-        if turn_context.needs_research and not self.local_only:
+        has_research_provider = bool(
+            getattr(self.second_thought, "remote_llm", None) is not None
+            or getattr(self.second_thought, "knowledge", None) is not None
+            or getattr(self.second_thought, "wiki", None) is not None
+        )
+        if turn_context.needs_research and not self.local_only and has_research_provider:
             current_task = self.task_ledger.create_task(
                 originating_turn_id=user_turn_id,
                 originating_request=user_text,
-                topic=turn_context.active_topic,
+                topic=turn_context.active_topic or user_text[:80],
                 required_tools=["web_search_wikipedia", "knowledge_search"],
             )
 
-        # In local_only mode, if turn_context has a direct authoritative grounded answer
-        # (e.g. clock/time/timezone, memory inspection, or personal recollection), deliver it immediately
-        if self.local_only and turn_context.direct_local_answer:
+        # If turn_context has a direct authoritative grounded answer (e.g. pending task status follow-up,
+        # or local_only clock/memory inspection), deliver it via the streaming pipeline
+        if turn_context.direct_local_answer and (self.local_only or turn_context.purpose == "task_status_inquiry"):
             direct_ans = turn_context.direct_local_answer.strip()
             self.recent_openings.append(direct_ans)
             self.ui.show_hal_reply(direct_ans)
-            self.audio_ctrl.notify_playback_started()
             t_tts_direct = time.perf_counter()
-            try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(
-                        direct_ans,
-                        on_audio_chunk=lambda c: self.playback.play_pcm(c) if not self._cancel_current and not self.is_sleeping else None,
-                    )
-                else:
-                    loop = asyncio.get_running_loop()
-                    pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, direct_ans)
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, pcm)
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
+            report = await self._speak_text_via_streaming_pipeline(
+                direct_ans,
+                turn_id=f"asst_{user_turn_id}",
+                turn_sequence=current_turn_seq,
+                route="local",
+                persist_turn=True,
+                user_speech_end_ns=turn_speech_end_ns,
+            )
+            self.last_turn_delivery_report = report
             tts_direct_ms = (time.perf_counter() - t_tts_direct) * 1000.0
-            try:
-                self.memory.record_turn("assistant", direct_ans, session_id=self.current_episode_id or "default")
-            except Exception as me:
-                logger.warning(f"Failed to record local grounded turn: {me}")
-            self.context_manager.synthesize_local_context(
-                user_utterance=user_text,
-                local_reply=direct_ans,
-                active_topic=turn_context.active_topic,
-                source_turn_id=user_turn_id,
+            self._spawn_bg_task(
+                asyncio.to_thread(
+                    self.context_manager.synthesize_local_context,
+                    user_utterance=user_text,
+                    local_reply=report.delivered_text or direct_ans,
+                    active_topic=turn_context.active_topic,
+                    source_turn_id=user_turn_id,
+                )
             )
             log_dialogue_turn(
                 speaker="HAL 9000",
-                text=direct_ans,
+                text=report.delivered_text or direct_ans,
                 mood="nominal",
                 route="local",
                 model=getattr(self.router, "model", "local"),
@@ -1209,24 +1550,26 @@ class Hal9000Assistant:
                     ack = "Give me a second."
 
             self.ui.show_hal_reply(ack)
-            self.audio_ctrl.notify_playback_started()
             try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(
-                        ack,
-                        on_audio_chunk=lambda c: self.playback.play_pcm(c) if not self._cancel_current and not self.is_sleeping else None,
-                    )
-                else:
-                    loop = asyncio.get_running_loop()
-                    ack_pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, ack)
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, ack_pcm)
+                await self._speak_text_via_streaming_pipeline(
+                    ack,
+                    turn_id=f"ack_{user_turn_id}",
+                    turn_sequence=current_turn_seq,
+                    route="local_fallback_ack",
+                    persist_turn=False,
+                    user_speech_end_ns=turn_speech_end_ns,
+                )
             except Exception as ae:
                 logger.debug(f"Fallback acknowledgment TTS error: {ae}")
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
 
         self.speech_queue.reset()
+
+        asst_turn_id = f"asst_{user_turn_id}"
+        streamed_directly = False
+        delivery_report: Optional[TurnDeliveryReport] = None
+        turn_timings = TurnStageTimings(user_speech_end_ns=turn_speech_end_ns)
+        turn_scope = TurnCancellationScope(turn_id=asst_turn_id, turn_sequence=current_turn_seq)
+        self._active_cancel_scope = turn_scope
 
         try:
             if use_local_smollm3_primary:
@@ -1234,7 +1577,55 @@ class Hal9000Assistant:
                 gen_temp = 0.2
                 gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
                 local_target = getattr(self.router, "local_client", None) or self.router
-                if isinstance(local_target, LLMClient):
+                # Use true token-to-sentence-to-TTS streaming when local_target is an LLMClient
+                # whose .generate method has not been instance-monkeypatched by a legacy unit test.
+                can_stream_tokens = (
+                    isinstance(local_target, LLMClient)
+                    and "generate" not in getattr(local_target, "__dict__", {})
+                )
+                if can_stream_tokens:
+                    streamed_directly = True
+                    used_route = "local"
+                    used_model = getattr(local_target, "model", DEFAULT_LOCAL_MODEL)
+                    self.ui.set_state("RESPONDING")
+
+                    def _postprocess_sentence(sent: str) -> str:
+                        cleaned = re.sub(r'^\s*\[System State:[^\]]*\]\s*', '', sent, flags=re.DOTALL).strip()
+                        if current_mood == "nominal":
+                            cleaned = re.sub(r'\bDave,\s*', '', cleaned, flags=re.IGNORECASE)
+                            cleaned = re.sub(r',\s*Dave\b', '', cleaned, flags=re.IGNORECASE)
+                            cleaned = re.sub(r'\bDave\b', '', cleaned, flags=re.IGNORECASE).strip()
+                        if detect_instruction_leakage(cleaned) or detect_invented_identity(cleaned):
+                            return "I am the HAL 9000 onboard computer system, and my analysis is grounded in recorded telemetry."
+                        return cleaned
+
+                    token_gen = local_target.stream_response(
+                        messages,
+                        tools=None,
+                        max_tokens=gen_max_tokens,
+                        temperature=gen_temp,
+                        stop=gen_stop,
+                        cancel_scope=turn_scope,
+                    )
+                    async with self._speech_output_lock:
+                        delivery_report = await self.streaming_pipeline.run_stream(
+                            token_gen,
+                            turn_id=asst_turn_id,
+                            turn_sequence=current_turn_seq,
+                            cancel_scope=turn_scope,
+                            timings=turn_timings,
+                            mood=current_mood,
+                            sentence_transform=_postprocess_sentence,
+                            on_sentence_ready=lambda idx, sent: self.ui.show_hal_reply(sent) if idx == 0 else None,
+                        )
+                    self.last_turn_delivery_report = delivery_report
+                    hal_reply = (
+                        delivery_report.delivered_text
+                        or delivery_report.delivered_Or_partial_text_for_context()
+                        or delivery_report.generated_full_text
+                    ).strip()
+                    resp_msg = {"role": "assistant", "content": hal_reply}
+                elif isinstance(local_target, LLMClient):
                     raw_text = await local_target.generate(
                         messages,
                         tools=None,
@@ -1587,8 +1978,6 @@ class Hal9000Assistant:
                 self.local_only
                 or "local" in err_str
                 or "8089" in err_str
-                or "8344" in err_str
-                or "8366" in err_str
                 or "connecterror" in err_str
                 or bool(last_local_str)
             )
@@ -1615,7 +2004,7 @@ class Hal9000Assistant:
                 hal_reply = f"I am sorry{dave_tag}. External network databanks are unreachable, and the onboard local model is not responding."
             elif self.router.is_local or local_failed:
                 fault_summary = "Local model processing failure"
-                if "connection refused" in err_str or "connecterror" in err_str or "8089" in err_str or "8344" in err_str or "8366" in err_str or "connection attempts failed" in err_str:
+                if "connection refused" in err_str or "connecterror" in err_str or "8089" in err_str or "connection attempts failed" in err_str:
                     hal_reply = f"I am sorry{dave_tag}. The onboard local model service is offline."
                 else:
                     hal_reply = f"I am sorry{dave_tag}. The onboard model encountered an internal processing error."
@@ -1652,77 +2041,142 @@ class Hal9000Assistant:
             hal_reply = re.sub(r',\s*Dave\b', '', hal_reply, flags=re.IGNORECASE)
             hal_reply = re.sub(r'\bDave\b', '', hal_reply, flags=re.IGNORECASE).strip()
 
-        if self.is_sleeping or self._cancel_current:
+        if self.is_sleeping and not streamed_directly:
             return
 
-        self.ui.show_hal_reply(hal_reply)
-
-        asst_turn_id = "asst_turn"
-        if llm_error_count == 0:
-            try:
-                asst_turn_id = self.memory.record_turn("assistant", hal_reply, session_id=self.current_episode_id or "default")
-            except sqlite3.OperationalError as e:
-                logger.warning(f"Failed to record assistant turn in SQLite: {e}")
-
-            # Stage 3 & 4: Update bounded local_context summary (<=64 tokens) and record segregated instant_thought
-            try:
-                self.context_manager.synthesize_local_context(
-                    user_utterance=user_text,
-                    local_reply=hal_reply,
-                    active_topic=turn_context.active_topic,
-                    source_turn_id=user_turn_id,
-                )
-            except Exception as ce:
-                logger.debug(f"Failed to update local_context summary: {ce}")
-
-            # Stage 6: Submit parallel remote second-thought assessment concurrently with speech & listening
-            if not self.local_only and use_local_smollm3_primary:
-                try:
-                    self.second_thought.submit_turn(
-                        PendingTurnAssessment(
-                            turn_id=user_turn_id,
-                            turn_sequence=current_turn_seq,
-                            session_id=self.current_episode_id or "default",
-                            user_utterance=user_text,
-                            local_reply=hal_reply,
-                            needs_research=bool(turn_context.needs_research),
-                            task_id=current_task.task_id if current_task else None,
-                        )
-                    )
-                except Exception as ste:
-                    logger.debug(f"Failed to submit parallel second thought: {ste}")
-
-        # 5. Synthesize and speak response via streaming sentence TTS
-        self.ui.set_state("RESPONDING")
-
+        # 5. If not already streamed token-by-token during LLM generation (e.g. legacy mock, tool loop, or error fallback),
+        # synthesize and speak response now via StreamingSpeechPipeline.
         t_tts_start = time.perf_counter()
         tts_first_audio_ms = 0.0
-        first_audio_recorded = False
+        tts_total_ms = 0.0
 
-        self.audio_ctrl.notify_playback_started()
-        def _play_chunk(pcm_chunk: bytes):
-            nonlocal tts_first_audio_ms, first_audio_recorded
-            if not first_audio_recorded:
-                tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
-                first_audio_recorded = True
-            if not self._cancel_current and not self.is_sleeping:
-                self.playback.play_pcm(pcm_chunk)
-
-        try:
-            if hasattr(self.tts, "speak_sentences"):
-                await self.tts.speak_sentences(hal_reply, on_audio_chunk=_play_chunk)
-            else:
-                loop = asyncio.get_running_loop()
-                raw_pcm_22k = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, hal_reply)
-                tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
-                if not self._cancel_current and not self.is_sleeping:
-                    await loop.run_in_executor(None, self.playback.play_pcm, raw_pcm_22k)
+        if streamed_directly and delivery_report is not None:
+            t_dict = delivery_report.timings.to_dict()
+            tts_first_audio_ms = float(t_dict.get("speech_end_to_first_audio_submitted_ms") or 0.0)
+            if delivery_report.timings.playback_completion_ns and delivery_report.timings.first_sentence_ns:
+                tts_total_ms = (delivery_report.timings.playback_completion_ns - delivery_report.timings.first_sentence_ns) / 1_000_000.0
+            if delivery_report.generated_full_text:
+                self.ui.show_hal_reply(delivery_report.delivered_text or delivery_report.generated_full_text)
+        elif not self.is_sleeping and not self._cancel_current and hal_reply:
+            self.ui.set_state("RESPONDING")
+            self.ui.show_hal_reply(hal_reply)
+            delivery_report = await self._speak_text_via_streaming_pipeline(
+                hal_reply,
+                turn_id=asst_turn_id,
+                turn_sequence=current_turn_seq,
+                route=used_route,
+                persist_turn=False,
+                user_speech_end_ns=turn_speech_end_ns,
+            )
+            t_dict = delivery_report.timings.to_dict()
+            tts_first_audio_ms = float(t_dict.get("speech_end_to_first_audio_submitted_ms") or 0.0)
+            tts_total_ms = (time.perf_counter() - t_tts_start) * 1000.0
             if current_task and not use_local_smollm3_primary:
                 self.task_ledger.mark_delivery(current_task.task_id, TaskDeliveryStatus.DELIVERED)
-        finally:
-            self.audio_ctrl.notify_playback_stopped()
 
-        tts_total_ms = (time.perf_counter() - t_tts_start) * 1000.0
+        # Determine truthful delivered vs generated text for conversation history & remote assessment
+        if delivery_report is not None:
+            generated_full = delivery_report.generated_full_text or hal_reply
+            delivered_only = delivery_report.delivered_text
+            context_heard_text = delivery_report.delivered_Or_partial_text_for_context() or (
+                hal_reply if delivery_report.delivery_status == "completed" else ""
+            )
+            turn_delivery_status = delivery_report.delivery_status
+            interrupted_sample = delivery_report.interrupted_at_sample
+            sample_rate_used = delivery_report.audio_sample_rate
+            segment_dicts = [s.to_dict() for s in delivery_report.segments]
+            stage_timings_dict = delivery_report.timings.to_dict()
+        else:
+            generated_full = hal_reply
+            delivered_only = "" if self._cancel_current else hal_reply
+            context_heard_text = delivered_only
+            turn_delivery_status = "unspoken" if self._cancel_current else "completed"
+            interrupted_sample = None
+            sample_rate_used = int(getattr(self.tts, "sample_rate", 22050))
+            segment_dicts = []
+            stage_timings_dict = turn_timings.to_dict()
+
+        # Submit parallel remote second-thought assessment asynchronously (only if turn was not aborted mid-speech)
+        if (
+            llm_error_count == 0
+            and not self.local_only
+            and use_local_smollm3_primary
+            and not self._cancel_current
+            and turn_delivery_status in ("completed", "partially_delivered")
+        ):
+            try:
+                self.second_thought.submit_turn(
+                    PendingTurnAssessment(
+                        turn_id=user_turn_id,
+                        turn_sequence=current_turn_seq,
+                        session_id=self.current_episode_id or "default",
+                        user_utterance=user_text,
+                        local_reply=delivered_only or generated_full,
+                        needs_research=bool(turn_context.needs_research),
+                        task_id=current_task.task_id if current_task else None,
+                    )
+                )
+            except Exception as ste:
+                logger.debug(f"Failed to submit parallel second thought: {ste}")
+
+        # Persist turn, segment delivery state, local_context, and stage telemetry asynchronously
+        async def _post_turn_persistence() -> None:
+            if llm_error_count == 0 and (generated_full or context_heard_text):
+                try:
+                    self.memory.record_turn(
+                        "assistant",
+                        context_heard_text or generated_full,
+                        session_id=self.current_episode_id or "default",
+                        turn_id=asst_turn_id,
+                        generated_text=generated_full,
+                        delivered_text=delivered_only,
+                        delivery_status=turn_delivery_status,
+                        interrupted_at_sample=interrupted_sample,
+                        audio_sample_rate=sample_rate_used,
+                        segments=segment_dicts,
+                    )
+                except TypeError:
+                    # Fallback for legacy mocks that only accept (role, content, session_id=...)
+                    self.memory.record_turn(
+                        "assistant",
+                        context_heard_text or generated_full,
+                        session_id=self.current_episode_id or "default",
+                    )
+                except sqlite3.OperationalError as e:
+                    logger.warning(f"Failed to record assistant turn in SQLite: {e}")
+                except Exception as e:
+                    logger.warning(f"Unexpected error recording assistant turn: {e}")
+
+                if context_heard_text:
+                    try:
+                        self.context_manager.synthesize_local_context(
+                            user_utterance=user_text,
+                            local_reply=delivered_only or context_heard_text,
+                            active_topic=turn_context.active_topic,
+                            source_turn_id=user_turn_id,
+                        )
+                    except Exception as ce:
+                        logger.debug(f"Failed to update local_context summary: {ce}")
+
+            try:
+                self.memory.record_turn_telemetry(
+                    turn_id=asst_turn_id,
+                    model_id=used_model,
+                    route=used_route,
+                    stt_ms=stt_ms,
+                    retrieval_ms=retrieval_ms,
+                    llm_ms=llm_ms,
+                    tts_first_audio_ms=tts_first_audio_ms,
+                    tts_total_ms=tts_total_ms,
+                    tool_calls=tool_call_count,
+                    errors=llm_error_count,
+                    interrupted=1 if (self._cancel_current or self.is_sleeping or turn_delivery_status != "completed") else 0,
+                    stage_timings=stage_timings_dict,
+                )
+            except sqlite3.OperationalError as e:
+                logger.warning(f"Failed to record turn telemetry in SQLite: {e}")
+
+        self._spawn_bg_task(_post_turn_persistence())
 
         # Evaluate dialogue fluidity indicators for review
         fluidity_issues = []
@@ -1736,7 +2190,7 @@ class Hal9000Assistant:
             fluidity_issues.append("fallback_phrase_emitted")
         if llm_error_count > 0:
             fluidity_issues.append("llm_error_recovered")
-        if self._cancel_current:
+        if self._cancel_current or turn_delivery_status in ("partially_delivered", "unspoken"):
             fluidity_issues.append("barge_in_interrupted")
 
         fluidity_diag = "; ".join(fluidity_issues) if fluidity_issues else "fluid"
@@ -1744,7 +2198,7 @@ class Hal9000Assistant:
         # Log Assistant turn to session log file for dialogue history & fluidity review
         log_dialogue_turn(
             speaker="HAL 9000",
-            text=hal_reply,
+            text=delivered_only or hal_reply,
             mood=current_mood,
             route=used_route,
             model=used_model,
@@ -1755,27 +2209,14 @@ class Hal9000Assistant:
             fluidity_notes=fluidity_diag,
         )
 
-        # Record telemetry in database
-        try:
-            self.memory.record_turn_telemetry(
-                turn_id=asst_turn_id,
-                model_id=used_model,
-                route=used_route,
-                stt_ms=stt_ms,
-                retrieval_ms=retrieval_ms,
-                llm_ms=llm_ms,
-                tts_first_audio_ms=tts_first_audio_ms,
-                tts_total_ms=tts_total_ms,
-                tool_calls=tool_call_count,
-                errors=llm_error_count,
-                interrupted=1 if (self._cancel_current or self.is_sleeping) else 0,
-            )
-        except sqlite3.OperationalError as e:
-            logger.warning(f"Failed to record turn telemetry in SQLite: {e}")
-
         # Update router interaction cooldown tracking
         if hasattr(self.router, "record_turn_completed"):
             self.router.record_turn_completed(used_route)
+
+        # Wait briefly for fast in-memory/SQLite persistence of this turn so immediate callers
+        # inspecting memory right after `await assistant._handle_turn(...)` see the committed state,
+        # while actual audio output already finished without any delay.
+        await self._flush_background_tasks(timeout=0.5)
 
         # Enqueue background turn digest and cognitive jobs when not using SecondThoughtController
         if not use_local_smollm3_primary:

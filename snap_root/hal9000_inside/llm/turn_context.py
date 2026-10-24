@@ -62,35 +62,6 @@ class TurnContext:
     brief: Optional[ConversationBrief] = None
     task_id: Optional[str] = None
 
-    def format_for_local_prompt(self) -> str:
-        """Format a compact delimited text block for the local SmolLM2 prompt."""
-        parts = [
-            f"Plan: {self.plan.value}",
-            f"Conversational purpose: {self.purpose}",
-            f"Needs research: {'yes' if self.needs_research else 'no'}",
-        ]
-        if self.active_topic:
-            parts.append(f"Active topic: {self.active_topic}")
-        if self.grounded_evidence:
-            parts.append(f"Confirmed evidence: {self.grounded_evidence}")
-        if self.direct_local_answer:
-            parts.append(f"Permitted direct answer: {self.direct_local_answer}")
-        if self.recent_openings:
-            avoid = ", ".join(f'"{o}"' for o in self.recent_openings[-3:])
-            parts.append(f"Recent openings to avoid: {avoid}")
-
-        if self.recent_dialogue:
-            hist_lines = []
-            for t in self.recent_dialogue[-4:]:
-                role = "User" if t.get("role") == "user" else "HAL"
-                text = t.get("content", "").replace("\n", " ").strip()
-                if len(text) > 90:
-                    text = text[:87] + "..."
-                hist_lines.append(f"{role}: {text}")
-            parts.append("Recent dialogue:\n" + "\n".join(hist_lines))
-
-        return "\n".join(parts)
-
 
 # Conversational purpose classifiers
 VOCAL_FILLER_PATTERNS = [
@@ -149,10 +120,12 @@ RESEARCH_NEED_PATTERNS = [
 ]
 
 TASK_STATUS_INQUIRY_PATTERNS = [
-    r"\bdid you (do it|search|find (it|anything)|check)\b",
+    r"\bdid you (do it|search|find (it|that|anything|the\b)|check)\b",
     r"\b(provide|give me|what is) your answer\b",
     r"\bhave you (completed|finished|found)\b",
     r"\bwhat did you find\b",
+    r"\bdid (?:that|the) [a-z0-9_\s]*search\b",
+    r"\bstatus of the [a-z0-9_\s]*search\b",
 ]
 
 
@@ -418,19 +391,39 @@ def build_turn_context(
         needs_remote = True
 
     # Check task status inquiry: e.g. "Did you search?" or "Provide your answer"
-    if purpose == "task_status_inquiry" and active_task:
-        needs_remote = False
-        plan = ResponsePlan.COMPLETE_LOCAL
-        if active_task.execution_status == "succeeded" and active_task.synthesized_findings:
-            direct_answer = active_task.synthesized_findings
-            evidence = f"Task {active_task.task_id} completed successfully."
-        elif active_task.execution_status == "running":
-            direct_answer = f"The research into {active_task.topic} is still in progress across available records."
-            evidence = f"Task {active_task.task_id} is running."
-        elif active_task.execution_status in ("failed", "cancelled"):
-            reason = active_task.limitations or "the system encountered an error"
-            direct_answer = f"The investigation into {active_task.topic} encountered an error: {reason}."
-            evidence = f"Task {active_task.task_id} status: {active_task.execution_status}"
+    if purpose == "task_status_inquiry":
+        if active_task is None:
+            needs_remote = False
+            plan = ResponsePlan.COMPLETE_LOCAL
+            direct_answer = "No research task has been started in this session."
+            evidence = "TaskLedger has no active or historical task."
+        else:
+            needs_remote = False
+            plan = ResponsePlan.COMPLETE_LOCAL
+            has_success_ev = any(getattr(e, "status", "") == "success" for e in getattr(active_task, "evidence_records", []))
+            if active_task.execution_status == "succeeded":
+                if active_task.synthesized_findings and has_success_ev:
+                    direct_answer = active_task.synthesized_findings
+                    evidence = f"Task {active_task.task_id} completed with verified evidence."
+                else:
+                    direct_answer = f"The search on {active_task.topic} completed, but the queried sources returned no matching records."
+                    evidence = f"Task {active_task.task_id} completed with zero matches."
+            elif active_task.execution_status == "partial":
+                lim = active_task.limitations or "some sources were unavailable"
+                findings = active_task.synthesized_findings or "Only partial records were accessible"
+                direct_answer = f"{findings}. However, {lim}."
+                evidence = f"Task {active_task.task_id} completed partially."
+            elif active_task.execution_status in ("planned", "running"):
+                direct_answer = f"The research into {active_task.topic} is still in progress across available records."
+                evidence = f"Task {active_task.task_id} is {active_task.execution_status}."
+            elif active_task.execution_status == "cancelled":
+                direct_answer = f"The research task on {active_task.topic} was cancelled before completion."
+                evidence = f"Task {active_task.task_id} was cancelled."
+            elif active_task.execution_status == "failed":
+                reason = active_task.limitations or "the external provider encountered an error and could not be reached"
+                partial = f" {active_task.synthesized_findings}" if active_task.synthesized_findings else ""
+                direct_answer = f"The research into {active_task.topic} could not be completed because {reason}.{partial}"
+                evidence = f"Task {active_task.task_id} status: {active_task.execution_status}"
 
     referents = []
     if topic:

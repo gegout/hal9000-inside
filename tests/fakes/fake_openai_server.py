@@ -6,6 +6,22 @@ from typing import Any, Callable, Dict, List, Optional
 import httpx
 
 
+class _AsyncSSEStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: List[Dict[str, Any]], chunk_delay_seconds: float = 0.0) -> None:
+        self._chunks = chunks
+        self._delay = chunk_delay_seconds
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            if self._delay > 0:
+                await asyncio.sleep(self._delay)
+            yield f"data: {json.dumps(chunk)}\n\n".encode("utf-8")
+        yield b"data: [DONE]\n\n"
+
+    async def aclose(self) -> None:
+        pass
+
+
 class FakeOpenAIServer:
     """Scriptable in-process OpenAI-compatible mock server via httpx transport."""
 
@@ -42,7 +58,7 @@ class FakeOpenAIServer:
             }
         })
 
-    def enqueue_stream_tokens(self, tokens: List[str]):
+    def enqueue_stream_tokens(self, tokens: List[str], chunk_delay_seconds: float = 0.0):
         """Queue chunks for a streaming request."""
         chunks = []
         for i, tok in enumerate(tokens):
@@ -57,7 +73,11 @@ class FakeOpenAIServer:
                     "finish_reason": "stop" if i == len(tokens) - 1 else None,
                 }]
             })
-        self.responses.append({"_is_stream": True, "chunks": chunks})
+        self.responses.append({
+            "_is_stream": True,
+            "chunks": chunks,
+            "chunk_delay_seconds": chunk_delay_seconds,
+        })
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         """Synchronous/async httpx request handler."""
@@ -99,6 +119,13 @@ class FakeOpenAIServer:
             return httpx.Response(code, text=msg)
 
         if isinstance(resp_data, dict) and resp_data.get("_is_stream"):
+            chunk_delay = float(resp_data.get("chunk_delay_seconds") or self.delay or 0.0)
+            if chunk_delay > 0:
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/event-stream"},
+                    stream=_AsyncSSEStream(resp_data["chunks"], chunk_delay_seconds=chunk_delay),
+                )
             # Format SSE lines
             lines = []
             for chunk in resp_data["chunks"]:

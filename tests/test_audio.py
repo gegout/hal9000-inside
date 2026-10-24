@@ -55,28 +55,27 @@ class TestAudio(unittest.TestCase):
         self.assertTrue(is_speech)
 
     def test_vad_rumble_rejection(self):
-        # With HPF enabled (default)
-        vad_hpf = SimpleVAD(sample_rate=16000, frame_duration_ms=30, hpf_cutoff_hz=100.0, legacy_mode=False)
-        # With legacy mode (no HPF, legacy threshold)
-        vad_legacy = SimpleVAD(sample_rate=16000, frame_duration_ms=30, legacy_mode=True)
+        # With HPF enabled (default 100 Hz)
+        vad_hpf = SimpleVAD(sample_rate=16000, frame_duration_ms=30, hpf_cutoff_hz=100.0)
+        # With HPF disabled (cutoff=0.0 Hz)
+        vad_unfiltered = SimpleVAD(sample_rate=16000, frame_duration_ms=30, hpf_cutoff_hz=0.0)
 
         t = np.linspace(0, 0.03, int(16000 * 0.03), endpoint=False)
         # Moderate 30 Hz chassis rumble
         rumble = (np.sin(2 * np.pi * 30 * t) * 1200).astype(np.int16).tobytes()
 
-        # Legacy VAD calculates raw energy
-        legacy_energy = vad_legacy.compute_energy(rumble)
-        self.assertGreater(legacy_energy, 600.0)
+        # Unfiltered VAD calculates raw energy
+        raw_energy = vad_unfiltered.compute_energy(rumble)
+        self.assertGreater(raw_energy, 600.0)
 
         # Filtered VAD suppresses 30Hz energy significantly
         hpf_energy = vad_hpf.compute_energy(rumble)
-        self.assertLess(hpf_energy, legacy_energy * 0.3)
+        self.assertLess(hpf_energy, raw_energy * 0.3)
 
-    def test_vad_legacy_mode_rollback(self):
-        vad = SimpleVAD(sample_rate=16000, legacy_mode=True)
-        self.assertTrue(vad.legacy_mode)
+    def test_vad_hpf_disabled_when_cutoff_zero(self):
+        vad = SimpleVAD(sample_rate=16000, hpf_cutoff_hz=0.0)
         self.assertFalse(vad.hpf.enabled)
-        self.assertEqual(vad._initial_calibration_frames, 0)
+        self.assertEqual(vad._initial_calibration_frames, 10)
 
     def test_half_duplex_controller(self):
         ctrl = HalfDuplexAudioController(cooldown_seconds=0.1)

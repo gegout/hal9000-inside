@@ -76,7 +76,6 @@ class SimpleVAD:
         min_silence_duration_ms: int = 900,
         min_speech_duration_ms: int = 150,
         hpf_cutoff_hz: float = 100.0,
-        legacy_mode: bool = False,
     ):
         self.sample_rate = sample_rate
         self.frame_samples = int(sample_rate * frame_duration_ms / 1000)
@@ -84,13 +83,12 @@ class SimpleVAD:
         self.min_silence_frames = int(min_silence_duration_ms / frame_duration_ms)
         self.min_speech_frames = int(min_speech_duration_ms / frame_duration_ms)
         self.threshold_factor = silence_threshold_factor
-        self.legacy_mode = legacy_mode
 
         # High-pass filter for VAD feature extraction
-        self.hpf = BiquadHighPass(cutoff_hz=0.0 if legacy_mode else hpf_cutoff_hz, sample_rate=sample_rate)
+        self.hpf = BiquadHighPass(cutoff_hz=hpf_cutoff_hz, sample_rate=sample_rate)
 
         self.noise_floor = 40.0  # baseline AC standard deviation
-        self._initial_calibration_frames = 0 if legacy_mode else 10  # first ~300ms calibrate noise floor
+        self._initial_calibration_frames = 10  # first ~300ms calibrate noise floor
         self.speech_frame_count = 0
         self.silence_frame_count = 0
         self.is_speaking = False
@@ -101,11 +99,8 @@ class SimpleVAD:
         if len(frame_bytes) < self.frame_samples * 2:
             return 0.0
 
-        if not self.legacy_mode:
-            filtered_bytes = self.hpf.process(frame_bytes[:self.frame_samples * 2])
-            samples = np.frombuffer(filtered_bytes, dtype=np.int16)
-        else:
-            samples = np.frombuffer(frame_bytes[:self.frame_samples * 2], dtype=np.int16)
+        filtered_bytes = self.hpf.process(frame_bytes[:self.frame_samples * 2])
+        samples = np.frombuffer(filtered_bytes, dtype=np.int16)
 
         if len(samples) == 0:
             return 0.0
@@ -125,7 +120,7 @@ class SimpleVAD:
             return False
 
         # Dynamic threshold based on AC energy floor
-        min_thresh = 90.0 if self.legacy_mode else 70.0
+        min_thresh = 70.0
         threshold = max(min_thresh, self.noise_floor * self.threshold_factor)
         
         if ac_energy > threshold:
@@ -240,6 +235,10 @@ class AudioSink:
     def stop(self):
         pass
 
+    def abort(self):
+        """Immediately abort playback and discard buffered device audio."""
+        self.stop()
+
 
 class AudioSource:
     """Abstract interface for audio capture."""
@@ -255,16 +254,36 @@ class AudioSource:
 
 
 class AplaySink(AudioSink):
-    """ALSA playback via aplay subprocess."""
-    def __init__(self, sample_rate: int = 22050, device: Optional[str] = None):
+    """ALSA playback via aplay subprocess (default half-duplex / off-mode path)."""
+    def __init__(self, sample_rate: int = 22050, device: Optional[str] = None, reference_callback: Optional[Callable[[bytes, int], None]] = None):
         self.sample_rate = sample_rate
         self.device = device
+        self.reference_callback = reference_callback
         self._proc = None
+        self.last_abort_ns: int = 0
+        self.last_audible_sample_ns: int = 0
+
+    def feed_reference_pcm(self, pcm_bytes: bytes, sample_rate: int = 22050) -> None:
+        if self.reference_callback is not None:
+            try:
+                self.reference_callback(pcm_bytes, sample_rate)
+            except Exception:
+                pass
 
     def play_pcm(self, pcm_bytes: bytes):
         import subprocess
         try:
-            cmd = ["aplay", "-q", "-r", str(self.sample_rate), "-f", "S16_LE", "-c", "1", "-t", "raw"]
+            self.feed_reference_pcm(pcm_bytes, self.sample_rate)
+            cmd = [
+                "aplay",
+                "-q",
+                "-r", str(self.sample_rate),
+                "-f", "S16_LE",
+                "-c", "1",
+                "-t", "raw",
+                "--buffer-time=60000",
+                "--period-time=15000",
+            ]
             if self.device:
                 cmd.extend(["-D", self.device])
             self._proc = subprocess.Popen(
@@ -277,6 +296,124 @@ class AplaySink(AudioSink):
             logger.debug(f"AplaySink error: {e}")
         finally:
             self._proc = None
+
+    def abort(self):
+        self.last_abort_ns = time.monotonic_ns()
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self.last_audible_sample_ns = time.monotonic_ns()
+
+    def stop(self):
+        self.abort()
+
+
+class PwCatSink(AudioSink):
+    """PipeWire playback via pw-cat subprocess for host AEC routing."""
+    def __init__(self, sample_rate: int = 22050, target_node: Optional[str] = None, reference_callback: Optional[Callable[[bytes, int], None]] = None):
+        self.sample_rate = sample_rate
+        self.target_node = target_node
+        self.reference_callback = reference_callback
+        self._proc = None
+        self.last_abort_ns: int = 0
+        self.last_audible_sample_ns: int = 0
+
+    def feed_reference_pcm(self, pcm_bytes: bytes, sample_rate: int = 22050) -> None:
+        if self.reference_callback is not None:
+            try:
+                self.reference_callback(pcm_bytes, sample_rate)
+            except Exception:
+                pass
+
+    def play_pcm(self, pcm_bytes: bytes):
+        import subprocess
+        try:
+            self.feed_reference_pcm(pcm_bytes, self.sample_rate)
+            cmd = [
+                "pw-cat",
+                "--playback",
+                "--raw",
+                "--rate", str(self.sample_rate),
+                "--channels", "1",
+                "--format", "s16",
+                "--latency", "20ms",
+            ]
+            if self.target_node:
+                cmd.extend(["--target", self.target_node])
+            cmd.append("-")
+            self._proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self._proc.communicate(input=pcm_bytes)
+        except Exception as e:
+            logger.debug(f"PwCatSink error: {e}")
+        finally:
+            self._proc = None
+
+    def abort(self):
+        self.last_abort_ns = time.monotonic_ns()
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self.last_audible_sample_ns = time.monotonic_ns()
+
+    def stop(self):
+        self.abort()
+
+
+class PwCatSource(AudioSource):
+    """PipeWire capture via pw-cat subprocess for host AEC source routing."""
+    def __init__(self, sample_rate: int = 16000, target_node: Optional[str] = None):
+        self.sample_rate = sample_rate
+        self.target_node = target_node
+        self._proc = None
+
+    async def stream_frames(self, frame_samples: int = 480) -> AsyncGenerator[bytes, None]:
+        cmd = [
+            "pw-cat",
+            "--record",
+            "--raw",
+            "--rate", str(self.sample_rate),
+            "--channels", "1",
+            "--format", "s16",
+            "--latency", "20ms",
+        ]
+        if self.target_node:
+            cmd.extend(["--target", self.target_node])
+        cmd.append("-")
+
+        self._proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        chunk_size = frame_samples * 2
+        try:
+            while True:
+                data = await self._proc.stdout.readexactly(chunk_size)
+                yield data
+        except (asyncio.IncompleteReadError, asyncio.CancelledError):
+            pass
+        finally:
+            self.stop()
+
+    def purge_buffered(self):
+        if self._proc and self._proc.stdout:
+            try:
+                if hasattr(self._proc.stdout, "_buffer") and self._proc.stdout._buffer:
+                    self._proc.stdout._buffer.clear()
+            except Exception:
+                pass
 
     def stop(self):
         if self._proc:

@@ -1,4 +1,16 @@
 from .speech_queue import OrderedSpeechQueue
+from .streaming import (
+    BoundedAudioQueue,
+    BoundedSegmentQueue,
+    SegmentDeliveryState,
+    SentenceClauseStreamSegmenter,
+    SpeechSegmentRecord,
+    StreamingSpeechPipeline,
+    StreamingTokenSanitizer,
+    TurnCancellationScope,
+    TurnDeliveryReport,
+    TurnStageTimings,
+)
 from .hal_piper import (
     HalPiperTTS,
     split_sentences,
@@ -12,6 +24,16 @@ from .hal_piper import (
 
 __all__ = [
     "OrderedSpeechQueue",
+    "BoundedAudioQueue",
+    "BoundedSegmentQueue",
+    "SegmentDeliveryState",
+    "SentenceClauseStreamSegmenter",
+    "SpeechSegmentRecord",
+    "StreamingSpeechPipeline",
+    "StreamingTokenSanitizer",
+    "TurnCancellationScope",
+    "TurnDeliveryReport",
+    "TurnStageTimings",
     "HalPiperTTS",
     "split_sentences",
     "MODEL_PATH",

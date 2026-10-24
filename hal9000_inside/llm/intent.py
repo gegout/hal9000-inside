@@ -37,17 +37,19 @@ def classify_turn_intent(user_text: str) -> str:
     if not clean:
         return "social"
 
+    # Check explanation overrides: "Thanks, but explain why" or "Stop there. What was..." -> substantive
+    for pat in EXPLANATION_OVERRIDE_PATTERNS:
+        if re.search(r"\b" + pat + r"\b", clean):
+            return "substantive"
+    if "?" in clean and len(clean.split()) > 4:
+        return "substantive"
+
     # Stop / cancel commands
     if any(clean == s or clean.startswith(s + " ") for s in (
         "stop", "cancel", "halt", "be quiet", "stop talking", "stop speaking",
         "cancel speech", "cancel current speech", "shut up"
     )):
         return "action"
-
-    # Check explanation overrides: "Thanks, but explain why" -> substantive
-    for pat in EXPLANATION_OVERRIDE_PATTERNS:
-        if re.search(r"\b" + pat + r"\b", clean):
-            return "substantive"
 
     # Social patterns
     for pat in SOCIAL_PATTERNS:

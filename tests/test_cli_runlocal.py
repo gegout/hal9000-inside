@@ -64,7 +64,6 @@ def test_assistant_local_only_and_custom_system_prompt(tmp_path):
     )
 
     assert assistant.local_only is True
-    assert assistant.combine_mode is False
     assert assistant.router.force_local is True
     assert assistant.router.remote_client is None
     assert assistant.router.choose_route() == "local"
@@ -111,7 +110,6 @@ def test_cli_runlocal_subcommand_invocation(tmp_path):
         assert exc_info.value.code == 0
 
     assert captured_kwargs["local_only"] is True
-    assert captured_kwargs["combine_mode"] is False
     assert captured_kwargs["endpoint_override"] == "http://127.0.0.1:8089/v1"
     assert captured_kwargs["model_override"] == "smollm3-3b"
     assert captured_kwargs["system_prompt_path"] == str(md_file)
@@ -230,7 +228,7 @@ def test_runlocal_offline_error_message_never_mentions_external_databanks():
     assistant = Hal9000Assistant(
         local_only=True,
         endpoint_override="http://127.0.0.1:19999/v1",
-        model_override="smollm2-135m",
+        model_override="smollm3-3b",
         memory=mock_mem,
         tts=mock_tts,
         adapter=mock_adapter,

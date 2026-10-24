@@ -192,6 +192,28 @@ class MemoryStore:
                 )
             """)
 
+            # Per-segment speech delivery records (Section B: generated, queued, playing, completed, interrupted, discarded)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS speech_segments (
+                    id TEXT PRIMARY KEY,
+                    turn_id TEXT NOT NULL,
+                    segment_index INTEGER NOT NULL,
+                    text TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    sample_rate INTEGER DEFAULT 22050,
+                    total_samples INTEGER DEFAULT 0,
+                    played_samples INTEGER DEFAULT 0,
+                    delivered_text TEXT DEFAULT '',
+                    inexact_alignment INTEGER DEFAULT 0,
+                    generated_at_ns INTEGER,
+                    queued_at_ns INTEGER,
+                    playback_start_ns INTEGER,
+                    playback_end_ns INTEGER
+                )
+            """)
+
+            self._migrate_turns_and_telemetry(cursor)
+
             conn.commit()
 
     def _migrate_sqlite_v1_to_v2(self, cursor: sqlite3.Cursor):
@@ -218,6 +240,33 @@ class MemoryStore:
 
         cursor.execute("INSERT OR REPLACE INTO schema_version (version, migrated_at) VALUES (?, ?)",
                        (CURRENT_SCHEMA_VERSION, datetime.datetime.now(datetime.timezone.utc).isoformat()))
+
+    def _migrate_turns_and_telemetry(self, cursor: sqlite3.Cursor) -> None:
+        """Add delivery status and stage timing columns to turns and turn_telemetry idempotently."""
+        cursor.execute("PRAGMA table_info(turns)")
+        turn_cols = {row[1] for row in cursor.fetchall()}
+        for col_name, col_type in {
+            "proposed_content": "TEXT",
+            "delivery_status": "TEXT DEFAULT 'completed'",
+            "segments_json": "TEXT",
+        }.items():
+            if col_name not in turn_cols:
+                cursor.execute(f"ALTER TABLE turns ADD COLUMN {col_name} {col_type}")
+
+        cursor.execute("PRAGMA table_info(turn_telemetry)")
+        telem_cols = {row[1] for row in cursor.fetchall()}
+        for col_name, col_type in {
+            "user_speech_end_ns": "INTEGER",
+            "first_token_ns": "INTEGER",
+            "first_sentence_ns": "INTEGER",
+            "first_audio_submitted_ns": "INTEGER",
+            "playback_start_ns": "INTEGER",
+            "final_audio_submitted_ns": "INTEGER",
+            "playback_completion_ns": "INTEGER",
+            "stage_timings_json": "TEXT",
+        }.items():
+            if col_name not in telem_cols:
+                cursor.execute(f"ALTER TABLE turn_telemetry ADD COLUMN {col_name} {col_type}")
 
     def _init_qdrant(self):
         """Initialise embedded Qdrant client with clear error if already locked."""
@@ -267,17 +316,150 @@ class MemoryStore:
                 )
             conn.commit()
 
-    def record_turn(self, role: str, content: str, session_id: str = "default") -> str:
-        """Record a single conversational turn in SQLite."""
-        turn_id = str(uuid.uuid4())
+    def record_turn(
+        self,
+        role: str,
+        content: str,
+        session_id: str = "default",
+        proposed_content: Optional[str] = None,
+        delivery_status: str = "completed",
+        segments: Optional[List[Dict[str, Any]]] = None,
+        turn_id: Optional[str] = None,
+        generated_text: Optional[str] = None,
+        delivered_text: Optional[str] = None,
+        interrupted_at_sample: Optional[int] = None,
+        audio_sample_rate: Optional[int] = None,
+        **kwargs: Any,
+    ) -> str:
+        """Record a single conversational turn in SQLite.
+
+        `content` stores the confirmed delivered/heard text for assistant turns, while
+        `proposed_content`, `delivery_status`, and `segments_json` preserve full delivery state.
+        """
+        eff_turn_id = turn_id or str(uuid.uuid4())
         ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        prop_text = (
+            proposed_content
+            if proposed_content is not None
+            else (generated_text if generated_text is not None else content)
+        )
+        seg_json = json.dumps(segments, ensure_ascii=False) if segments is not None else None
         with self._connect_sqlite() as conn:
             conn.execute(
-                "INSERT INTO turns (id, timestamp, role, content, session_id) VALUES (?, ?, ?, ?, ?)",
-                (turn_id, ts, role, content, session_id),
+                """
+                INSERT OR REPLACE INTO turns (
+                    id, timestamp, role, content, session_id,
+                    proposed_content, delivery_status, segments_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (eff_turn_id, ts, role, content, session_id, prop_text, delivery_status, seg_json),
             )
+            if segments:
+                conn.execute("DELETE FROM speech_segments WHERE turn_id = ?", (eff_turn_id,))
+                for idx, seg in enumerate(segments):
+                    seg_id = f"{eff_turn_id}_seg_{seg.get('segment_index', idx)}"
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO speech_segments (
+                            id, turn_id, segment_index, text, state, sample_rate,
+                            total_samples, played_samples, delivered_text, inexact_alignment,
+                            generated_at_ns, queued_at_ns, playback_start_ns, playback_end_ns
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            seg_id,
+                            eff_turn_id,
+                            int(seg.get("segment_index", idx)),
+                            str(seg.get("text", "")),
+                            str(seg.get("state", "completed")),
+                            int(seg.get("sample_rate", audio_sample_rate or 22050)),
+                            int(seg.get("total_samples", 0)),
+                            int(seg.get("played_samples", 0)),
+                            str(seg.get("delivered_text", "")),
+                            1 if seg.get("inexact_alignment") else 0,
+                            seg.get("generated_at_ns"),
+                            seg.get("queued_at_ns"),
+                            seg.get("playback_start_ns"),
+                            seg.get("playback_end_ns"),
+                        ),
+                    )
             conn.commit()
-        return turn_id
+        return eff_turn_id
+
+    def get_turn_delivery(self, turn_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a turn's full delivery record including per-segment state."""
+        with self._connect_sqlite() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, timestamp, role, content, session_id,
+                       proposed_content, delivery_status, segments_json
+                FROM turns WHERE id = ?
+                """,
+                (turn_id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            segs = []
+            if row[7]:
+                try:
+                    segs = json.loads(row[7])
+                except Exception:
+                    segs = []
+            return {
+                "id": row[0],
+                "timestamp": row[1],
+                "role": row[2],
+                "content": row[3],
+                "session_id": row[4],
+                "proposed_content": row[5] if row[5] is not None else row[3],
+                "delivery_status": row[6] or "completed",
+                "segments": segs,
+            }
+
+    def get_speech_segments(self, turn_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return persisted per-segment speech delivery rows."""
+        with self._connect_sqlite() as conn:
+            cursor = conn.cursor()
+            if turn_id:
+                cursor.execute(
+                    """
+                    SELECT turn_id, segment_index, text, state, sample_rate,
+                           total_samples, played_samples, delivered_text, inexact_alignment,
+                           generated_at_ns, queued_at_ns, playback_start_ns, playback_end_ns
+                    FROM speech_segments WHERE turn_id = ? ORDER BY segment_index ASC
+                    """,
+                    (turn_id,),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT turn_id, segment_index, text, state, sample_rate,
+                           total_samples, played_samples, delivered_text, inexact_alignment,
+                           generated_at_ns, queued_at_ns, playback_start_ns, playback_end_ns
+                    FROM speech_segments ORDER BY generated_at_ns ASC, segment_index ASC
+                    """
+                )
+            rows = cursor.fetchall()
+            return [
+                {
+                    "turn_id": r[0],
+                    "segment_index": r[1],
+                    "text": r[2],
+                    "state": r[3],
+                    "sample_rate": r[4],
+                    "total_samples": r[5],
+                    "played_samples": r[6],
+                    "delivered_text": r[7],
+                    "inexact_alignment": bool(r[8]),
+                    "generated_at_ns": r[9],
+                    "queued_at_ns": r[10],
+                    "playback_start_ns": r[11],
+                    "playback_end_ns": r[12],
+                }
+                for r in rows
+            ]
 
     def record_turn_telemetry(
         self,
@@ -296,43 +478,68 @@ class MemoryStore:
         retry_count: int = 0,
         interrupted: int = 0,
         surprise_score: float = 0.0,
+        stage_timings: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Record detailed telemetry for an assistant turn."""
+        """Record detailed telemetry and monotonic stage timestamps for an assistant turn."""
         telemetry_id = str(uuid.uuid4())
         ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        st = stage_timings or {}
+        st_json = json.dumps(st, ensure_ascii=False) if st else None
         with self._connect_sqlite() as conn:
             conn.execute("""
                 INSERT INTO turn_telemetry (
                     id, turn_id, timestamp, stt_ms, retrieval_ms, llm_ms,
                     tts_first_audio_ms, tts_total_ms, model_id, route,
                     tokens_in, tokens_out, tool_calls, errors, retry_count,
-                    interrupted, surprise_score
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    interrupted, surprise_score,
+                    user_speech_end_ns, first_token_ns, first_sentence_ns,
+                    first_audio_submitted_ns, playback_start_ns,
+                    final_audio_submitted_ns, playback_completion_ns, stage_timings_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 telemetry_id, turn_id, ts, stt_ms, retrieval_ms, llm_ms,
                 tts_first_audio_ms, tts_total_ms, model_id, route,
                 tokens_in, tokens_out, tool_calls, errors, retry_count,
-                interrupted, surprise_score
+                interrupted, surprise_score,
+                st.get("user_speech_end_ns"),
+                st.get("first_token_ns"),
+                st.get("first_sentence_ns"),
+                st.get("first_audio_submitted_ns"),
+                st.get("playback_start_ns"),
+                st.get("final_audio_submitted_ns"),
+                st.get("playback_completion_ns"),
+                st_json,
             ))
             conn.commit()
         return telemetry_id
 
     def get_recent_turns(self, limit: int = 6, session_id: Optional[str] = None) -> List[Dict[str, str]]:
-        """Retrieve recent dialogue turns for follow-up and pronoun resolution.
+        """Retrieve recent heard dialogue turns for follow-up and pronoun resolution.
         
-        If session_id is provided, filters to that session. If session_id is None,
-        retrieves the most recent authoritative dialogue turns regardless of session.
+        Excludes wholly unspoken/discarded assistant proposals so HAL never assumes
+        the user heard unspoken content.
         """
         with self._connect_sqlite() as conn:
             cursor = conn.cursor()
             if session_id:
                 cursor.execute(
-                    "SELECT role, content FROM turns WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?",
+                    """
+                    SELECT role, content, delivery_status
+                    FROM turns
+                    WHERE session_id = ?
+                      AND NOT (role = 'assistant' AND (delivery_status IN ('unspoken', 'empty') OR TRIM(content) = ''))
+                    ORDER BY timestamp DESC LIMIT ?
+                    """,
                     (session_id, limit),
                 )
             else:
                 cursor.execute(
-                    "SELECT role, content FROM turns ORDER BY timestamp DESC LIMIT ?",
+                    """
+                    SELECT role, content, delivery_status
+                    FROM turns
+                    WHERE NOT (role = 'assistant' AND (delivery_status IN ('unspoken', 'empty') OR TRIM(content) = ''))
+                    ORDER BY timestamp DESC LIMIT ?
+                    """,
                     (limit,),
                 )
             rows = cursor.fetchall()
@@ -580,6 +787,7 @@ class MemoryStore:
             conn.execute("DELETE FROM turn_telemetry")
             conn.execute("DELETE FROM internal_assessments")
             conn.execute("DELETE FROM context_snapshots")
+            conn.execute("DELETE FROM speech_segments")
             conn.commit()
         self._notify_mutation("clear", "*", None, None)
 

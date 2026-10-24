@@ -86,10 +86,6 @@ class OrderedSpeechQueue:
                 self.is_playing = False
             self.notify_stop_fn()
 
-    # Backwards-compatibility alias
-    async def speak_local_ack(self, ack_text: str) -> bool:
-        return await self.speak_local_opening(ack_text)
-
     def mark_remote_ready(self):
         """Mark remote answer as ready. If local speech hasn't started yet, suppresses it."""
         self.remote_ready = True

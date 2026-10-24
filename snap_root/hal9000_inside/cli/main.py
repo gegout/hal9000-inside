@@ -11,6 +11,7 @@ Subcommands:
 import argparse
 import asyncio
 import os
+from pathlib import Path
 import sys
 from typing import Optional
 
@@ -118,26 +119,52 @@ def cmd_doctor(args):
     from hal9000_inside.llm.local_server import (
         verify_model_file,
         discover_engine,
-        resolve_smollm3_model_path,
+        resolve_model_path,
     )
-    smollm3_path = resolve_smollm3_model_path(cfg_files.get("smollm3_model_path"))
-    mod_ok, mod_msg = verify_model_file(smollm3_path, check_sha256=False)
-    if mod_ok:
-        print(f"  [PASS] Bundled SmolLM3 model verified: {mod_msg}")
-    else:
-        print(f"  [FAIL] Bundled SmolLM3 model check failed: {mod_msg}")
+    explicit_model = Path(cfg_files["smollm3_model_path"]) if cfg_files.get("smollm3_model_path") else None
+    smollm3_path = resolve_model_path(explicit_model)
+    try:
+        mod_info = verify_model_file(smollm3_path, verify_sha256=False)
+        print(f"  [PASS] Bundled SmolLM3 model verified: {mod_info['path']} ({mod_info['size_bytes']} bytes)")
+    except Exception as mod_err:
+        print(f"  [FAIL] Bundled SmolLM3 model check failed: {mod_err}")
         issues += 1
 
-    eng_res = discover_engine("auto")
-    if eng_res.available:
-        print(f"  [PASS] Bundled llama-server engine '{eng_res.resolved_engine}' ready: {eng_res.binary_path}")
-    else:
-        print(f"  [FAIL] Bundled llama-server engine unavailable: {eng_res.reason}")
+    try:
+        eng_res = discover_engine("auto")
+        print(
+            f"  [PASS] Bundled llama-server engine '{eng_res.selected_engine}' ready "
+            f"(available={', '.join(eng_res.available_engines)})"
+        )
+    except Exception as eng_err:
+        print(f"  [FAIL] Bundled llama-server engine unavailable: {eng_err}")
         issues += 1
 
     # 8. Storage & Memory Paths
     storage_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
     print(f"  [PASS] Memory storage directory: {storage_dir}")
+
+    # 9. Barge-In Capability & Audio Duplex Diagnostic
+    from hal9000_inside.audio import resolve_barge_in_capability
+    requested_barge_in = (
+        getattr(args, "barge_in", None)
+        or cfg.get("cli", {}).get("barge_in")
+        or cfg.get("engine", {}).get("audio", {}).get("barge_in_mode", "auto")
+    )
+    cap_dev = cfg.get("cli", {}).get("capture_device") or "default"
+    play_dev = cfg.get("cli", {}).get("playback_device") or "default"
+    bi_res = resolve_barge_in_capability(
+        requested_barge_in,
+        profile_path=Path(storage_dir) / "barge_in_profile.json",
+        input_device=cap_dev,
+        output_device=play_dev,
+    )
+    print(
+        f"  [INFO] Barge-in mode: requested={bi_res.requested_mode.value}, "
+        f"effective={bi_res.effective_mode.value}, strategy={bi_res.active_strategy} "
+        f"(fingerprint={bi_res.device_fingerprint})"
+    )
+    print(f"         Reason: {bi_res.reason}")
 
 
     if issues == 0:
@@ -268,37 +295,27 @@ def cmd_run(args):
     if getattr(args, "push_to_talk", False):
         auto_mode = False
 
-    combine_mode = bool(getattr(args, "combine", False) or cfg.get("cli", {}).get("combine", False))
-
-    if getattr(args, "combine", False):
-        print(
-            "[MIGRATION NOTE] '--combine' is now the default SmolLM3 + parallel remote second-thought architecture "
-            "and no longer requires the external smollm2 snap."
+    try:
+        assistant = Hal9000Assistant(
+            capture_device=args.device,
+            playback_device=cfg.get("cli", {}).get("playback_device") or None,
+            model_override=args.model,
+            endpoint_override=getattr(args, "endpoint", None),
+            auto_mode=auto_mode,
+            use_nvidia=use_nvidia,
+            use_intel=use_intel,
+            audio_source=audio_source,
+            audio_sink=audio_sink,
+            sleep_after_minutes=getattr(args, "sleep_after", None),
+            remote_deadline_seconds=getattr(args, "remote_deadline", None),
+            system_prompt_path=getattr(args, "system_prompt", None),
+            local_engine=getattr(args, "local_engine", None),
+            barge_in_mode=getattr(args, "barge_in", None),
+            config=cfg,
         )
-    if args.model and "smollm2" in str(args.model).lower():
-        print(
-            f"[MIGRATION NOTE] Local model '{args.model}' is deprecated; migrating automatically to bundled 'smollm3-3b'."
-        )
-        args.model = None
-
-    assistant = Hal9000Assistant(
-        capture_device=args.device,
-        playback_device=cfg.get("cli", {}).get("playback_device") or None,
-        model_override=args.model,
-        endpoint_override=getattr(args, "endpoint", None),
-        auto_mode=auto_mode,
-        use_nvidia=use_nvidia,
-        use_intel=use_intel,
-        audio_source=audio_source,
-        audio_sink=audio_sink,
-        sleep_after_minutes=getattr(args, "sleep_after", None),
-        remote_deadline_seconds=getattr(args, "remote_deadline", None),
-        legacy_vad=getattr(args, "legacy_vad", False),
-        combine_mode=combine_mode,
-        system_prompt_path=getattr(args, "system_prompt", None),
-        local_engine=getattr(args, "local_engine", None),
-        config=cfg,
-    )
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     try:
         asyncio.run(assistant.run())
     except KeyboardInterrupt:
@@ -382,16 +399,6 @@ def cmd_runlocal(args):
 
     explicit_endpoint = getattr(args, "endpoint", None) or cfg_runlocal.get("endpoint")
     explicit_model = getattr(args, "model", None) or cfg_runlocal.get("model")
-    if explicit_model and "smollm2" in str(explicit_model).lower():
-        print(
-            f"[MIGRATION NOTE] Local model '{explicit_model}' is deprecated; migrating automatically to '{DEFAULT_LOCAL_MODEL}'."
-        )
-        explicit_model = DEFAULT_LOCAL_MODEL
-    if explicit_endpoint and (":8344" in str(explicit_endpoint) or ":8366" in str(explicit_endpoint)) and not getattr(args, "endpoint", None):
-        print(
-            f"[MIGRATION NOTE] Config local endpoint '{explicit_endpoint}' (legacy smollm2/gemma4 snap port) migrated to '{DEFAULT_LOCAL_ENDPOINT}'."
-        )
-        explicit_endpoint = None
 
     endpoint = explicit_endpoint or cfg_llm.get("local_base_url", DEFAULT_LOCAL_ENDPOINT)
     model = explicit_model or cfg_llm.get("local_model", DEFAULT_LOCAL_MODEL)
@@ -409,14 +416,13 @@ def cmd_runlocal(args):
             audio_source=audio_source,
             audio_sink=audio_sink,
             sleep_after_minutes=getattr(args, "sleep_after", None),
-            legacy_vad=getattr(args, "legacy_vad", False),
-            combine_mode=False,
             local_only=True,
             system_prompt_path=system_prompt_path,
             local_engine=getattr(args, "local_engine", None),
+            barge_in_mode=getattr(args, "barge_in", None),
             config=cfg,
         )
-    except FileNotFoundError as e:
+    except (FileNotFoundError, RuntimeError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
@@ -523,6 +529,120 @@ def cmd_mcp(args):
     return 0
 
 
+def cmd_calibrate_echo(args):
+    """Measure speaker-to-mic bleed, ambient noise, and echo delay for the active audio device pair."""
+    import asyncio
+    from pathlib import Path
+    from hal9000_inside.config import load_config
+    from hal9000_inside.audio import (
+        AplaySink,
+        ArecordSource,
+        PwCatSink,
+        PwCatSource,
+        run_echo_calibration,
+    )
+    from hal9000_inside.tts import HalPiperTTS
+
+    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
+    data_dir = getattr(args, "data_dir", None) or os.path.expanduser(
+        cfg.get("environment", {}).get("data_dir", "~/.local/share/hal9000-inside")
+    )
+    cap_dev = getattr(args, "device", None) or cfg.get("cli", {}).get("capture_device") or "default"
+    play_dev = getattr(args, "playback_device", None) or cfg.get("cli", {}).get("playback_device") or "default"
+
+    print(f"Calibrating acoustic echo profile (capture={cap_dev}, playback={play_dev})...")
+    tts = HalPiperTTS()
+    tts.load()
+    source = PwCatSource(device=cap_dev if cap_dev != "default" else None) if shutil.which("pw-cat") else ArecordSource(device=cap_dev)
+    sink = PwCatSink(device=play_dev if play_dev != "default" else None) if shutil.which("pw-cat") else AplaySink(device=play_dev)
+    profile_path = Path(data_dir) / "barge_in_profile.json"
+    profile = asyncio.run(
+        run_echo_calibration(
+            audio_source=source,
+            audio_sink=sink,
+            profile_path=profile_path,
+            input_device=cap_dev,
+            output_device=play_dev,
+            capture_sample_rate=16000,
+            playback_sample_rate=tts.sample_rate,
+        )
+    )
+    print(f"  Device fingerprint : {profile.device_fingerprint}")
+    print(f"  Ambient RMS        : {profile.measured_noise_floor_rms:.1f}")
+    print(f"  Playback bleed RMS : {profile.measured_echo_bleed_rms:.1f}")
+    print(f"  Attenuation ratio  : {profile.attenuation_ratio:.4f}")
+    print(f"  Estimated delay    : {profile.estimated_delay_ms:.1f} ms")
+    print(f"  Low-bleed profile  : {'YES' if profile.low_bleed_profile else 'NO'}")
+    print(f"Saved calibration profile to {profile_path}")
+    return 0
+
+
+def cmd_validate_barge_in(args):
+    """Run guided barge-in validation (echo-only false trigger test + interruption recall test)."""
+    import asyncio
+    from pathlib import Path
+    from hal9000_inside.config import load_config
+    from hal9000_inside.audio import (
+        AplaySink,
+        ArecordSource,
+        PwCatSink,
+        PwCatSource,
+        compute_audio_config_fingerprint,
+        load_barge_in_profile,
+        run_echo_calibration,
+        run_guided_barge_in_validation,
+    )
+    from hal9000_inside.tts import HalPiperTTS
+
+    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
+    data_dir = getattr(args, "data_dir", None) or os.path.expanduser(
+        cfg.get("environment", {}).get("data_dir", "~/.local/share/hal9000-inside")
+    )
+    cap_dev = getattr(args, "device", None) or cfg.get("cli", {}).get("capture_device") or "default"
+    play_dev = getattr(args, "playback_device", None) or cfg.get("cli", {}).get("playback_device") or "default"
+    tts = HalPiperTTS()
+    tts.load()
+    fp = compute_audio_config_fingerprint(cap_dev, play_dev, 16000, tts.sample_rate)
+    profile_path = Path(data_dir) / "barge_in_profile.json"
+    source = PwCatSource(device=cap_dev if cap_dev != "default" else None) if shutil.which("pw-cat") else ArecordSource(device=cap_dev)
+    sink = PwCatSink(device=play_dev if play_dev != "default" else None) if shutil.which("pw-cat") else AplaySink(device=play_dev)
+
+    cal, _ = load_barge_in_profile(profile_path)
+    if cal is None or cal.device_fingerprint != fp:
+        cal = asyncio.run(
+            run_echo_calibration(
+                audio_source=source,
+                audio_sink=sink,
+                profile_path=profile_path,
+                input_device=cap_dev,
+                output_device=play_dev,
+                capture_sample_rate=16000,
+                playback_sample_rate=tts.sample_rate,
+            )
+        )
+
+    rec = asyncio.run(
+        run_guided_barge_in_validation(
+            audio_source=source,
+            audio_sink=sink,
+            tts_engine=tts,
+            profile_path=profile_path,
+            input_device=cap_dev,
+            output_device=play_dev,
+            capture_sample_rate=16000,
+            playback_sample_rate=tts.sample_rate,
+        )
+    )
+    status = "PASSED" if rec.passed else "FAILED"
+    print(f"Guided Barge-In Validation: {status}")
+    print(f"  Device fingerprint : {rec.device_fingerprint}")
+    print(f"  False triggers     : {rec.silence_phase_false_triggers}")
+    print(f"  Recall             : {rec.recall * 100.0:.1f}% ({rec.prompted_interruptions_detected}/{rec.prompted_interruptions_total})")
+    print(f"  Median stop latency: {rec.median_onset_to_stop_ms:.1f} ms")
+    print(f"  Reason             : {rec.reason}")
+    return 0 if rec.passed else 1
+
+
 def main():
     from hal9000_inside import __version__
     parser = argparse.ArgumentParser(description=f"HAL 9000 Inside v{__version__} - Ubuntu Voice Assistant")
@@ -531,7 +651,20 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="Subcommand to execute")
 
     # doctor
-    subparsers.add_parser("doctor", help="Run system diagnostics")
+    doctor_parser = subparsers.add_parser("doctor", help="Run system diagnostics")
+    doctor_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Inspect effective barge-in mode for a requested setting")
+
+    # calibrate-echo
+    cal_parser = subparsers.add_parser("calibrate-echo", help="Calibrate acoustic speaker-to-microphone bleed and delay")
+    cal_parser.add_argument("--device", help="Capture device name")
+    cal_parser.add_argument("--playback-device", help="Playback device name")
+    cal_parser.add_argument("--data-dir", help="Data directory to store calibration profile")
+
+    # validate-barge-in
+    val_parser = subparsers.add_parser("validate-barge-in", help="Run guided barge-in validation for the current audio setup")
+    val_parser.add_argument("--device", help="Capture device name")
+    val_parser.add_argument("--playback-device", help="Playback device name")
+    val_parser.add_argument("--data-dir", help="Data directory to store validation profile")
 
     # import-key
     subparsers.add_parser("import-key", help="Securely import OpenRouter API key from stdin")
@@ -553,8 +686,8 @@ def main():
 
     # run
     run_parser = subparsers.add_parser("run", help="Start voice assistant interactive loop")
-    run_parser.add_argument("--combine", action="store_true", help="(Deprecated/Default) Bundled SmolLM3 local answers + parallel remote second thought")
     run_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
+    run_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
     run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     run_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
     run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. google/gemini-2.5-flash-lite)")
@@ -564,7 +697,6 @@ def main():
     run_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
     run_parser.add_argument("--sleep-after", type=float, default=2.0, help="Auto-enter sleep mode after specified minutes of silence (default: 2.0 minutes)")
     run_parser.add_argument("--remote-deadline", type=float, default=8.0, help="Remote request deadline in seconds before local fallback (default: 8.0s)")
-    run_parser.add_argument("--legacy-vad", action="store_true", help="Roll back to legacy VAD without high-pass filtering or calibration")
 
     # GPU options for run
     nvidia_group = run_parser.add_mutually_exclusive_group()
@@ -578,6 +710,7 @@ def main():
     # runlocal
     runlocal_parser = subparsers.add_parser("runlocal", help="Start voice assistant using only a local model")
     runlocal_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
+    runlocal_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
     runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8089/v1)")
     runlocal_parser.add_argument("--model", help="Local model ID (default: smollm3-3b)")
     runlocal_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000 (default: models/hal9000/system_prompt.md)")
@@ -586,7 +719,6 @@ def main():
     runlocal_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     runlocal_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
     runlocal_parser.add_argument("--sleep-after", type=float, default=2.0, help="Auto-enter sleep mode after specified minutes of silence (default: 2.0 minutes)")
-    runlocal_parser.add_argument("--legacy-vad", action="store_true", help="Roll back to legacy VAD without high-pass filtering or calibration")
 
     # GPU options for runlocal
     local_nvidia_group = runlocal_parser.add_mutually_exclusive_group()
@@ -601,6 +733,10 @@ def main():
 
     if args.command == "doctor":
         sys.exit(cmd_doctor(args))
+    elif args.command == "calibrate-echo":
+        sys.exit(cmd_calibrate_echo(args))
+    elif args.command == "validate-barge-in":
+        sys.exit(cmd_validate_barge_in(args))
     elif args.command == "import-key":
         sys.exit(cmd_import_key(args))
     elif args.command == "mcp":

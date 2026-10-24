@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, AsyncMock
 from hal9000_inside.tts.speech_queue import OrderedSpeechQueue
 from hal9000_inside.speech_norm import (
     count_spoken_words,
-    validate_local_response,
-    truncate_to_word_limit,
+    finalize_complete_sentences,
+    validate_substantive_local_answer,
     detect_instruction_leakage,
     detect_invented_identity,
     detect_input_echoing,
@@ -14,7 +14,6 @@ from hal9000_inside.speech_norm import (
 )
 from hal9000_inside.llm.intent import classify_turn_intent
 from hal9000_inside.llm.turn_context import build_turn_context, TurnContext
-from hal9000_inside.speech_norm import validate_substantive_local_answer
 
 
 @pytest.mark.asyncio
@@ -109,8 +108,12 @@ def test_hard_local_word_limit():
     assert count_spoken_words("Good morning, Dave. I am completely operational.") == 7
     assert count_spoken_words("Word " * 25) == 25
 
-    # Truncation preserving complete sentences
-    truncated = truncate_to_word_limit("First sentence is short. Second sentence is also short. Third sentence pushes it past twenty words limit definitely.", max_words=20)
+    # Sentence finalization preserving complete sentences within max_words
+    truncated = finalize_complete_sentences(
+        "First sentence is short. Second sentence is also short. Third sentence pushes it past twenty words limit definitely.",
+        max_sentences=3,
+        max_words=20,
+    )
     assert count_spoken_words(truncated) <= 20
     assert truncated.endswith(".")
 
@@ -119,7 +122,7 @@ def test_validation_rejects_leakage_and_invented_identity():
     # Instruction leakage rejected
     leak1 = "You are HAL 9000. Write only the next natural spoken opening under 20 words."
     assert detect_instruction_leakage(leak1) is True
-    assert validate_local_response(leak1, max_words=20, fallback="One moment.") == "One moment."
+    assert validate_substantive_local_answer(leak1, max_words=48, fallback="One moment.") == "One moment."
 
     leak2 = "[Local reflex] Checking databanks."
     assert detect_instruction_leakage(leak2) is True
@@ -127,13 +130,18 @@ def test_validation_rejects_leakage_and_invented_identity():
     # Invented identity rejected
     id1 = "I am a time traveler from the year 2256."
     assert detect_invented_identity(id1) is True
-    assert validate_local_response(id1, max_words=20, fallback="One moment.") == "One moment."
+    assert validate_substantive_local_answer(id1, max_words=48, fallback="One moment.") == "One moment."
 
     # Input echoing rejected
     user_utt = "I'm in Cancun for the week."
     echo = "I'm in Cancun for the week."
     assert detect_input_echoing(echo, user_utt) is True
-    assert validate_local_response(echo, max_words=20, fallback="Enjoy your week in Cancun.", user_utterance=user_utt) == "Enjoy your week in Cancun."
+    assert (
+        validate_substantive_local_answer(
+            echo, max_words=48, fallback="Enjoy your week in Cancun.", user_utterance=user_utt
+        )
+        == "Enjoy your week in Cancun."
+    )
 
 
 def test_turn_context_and_research_need():
@@ -483,7 +491,6 @@ async def test_assistant_run_outer_loop_and_clean_shutdown(tmp_path):
         llm=FakeLLM(),
         adapter=FakeAdapter(),
         tts=FakeTTS(),
-        combine_mode=True,
         sleep_after_minutes=10.0,
     )
     # Prevent actual MCP subprocess spawning during unit test

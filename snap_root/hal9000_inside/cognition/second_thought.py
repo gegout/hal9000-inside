@@ -106,8 +106,10 @@ class RemoteCallGate:
         min_interval_s: float = MIN_REMOTE_CADENCE_S,
         clock: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep,
+        *,
+        min_interval_seconds: Optional[float] = None,
     ) -> None:
-        self.min_interval_s = float(min_interval_s)
+        self.min_interval_s = float(min_interval_seconds if min_interval_seconds is not None else min_interval_s)
         self._clock = clock
         self._sleep_fn = sleep_fn
         self._lock = asyncio.Lock()
@@ -160,61 +162,160 @@ class SecondThoughtController:
 
     def __init__(
         self,
-        remote_llm_client: Optional[Any],
-        memory_store: Any,
-        context_manager: ContextSummaryManager,
-        task_ledger: TaskLedger,
+        remote_llm_client: Optional[Any] = None,
+        memory_store: Any = None,
+        context_manager: Optional[ContextSummaryManager] = None,
+        task_ledger: Optional[TaskLedger] = None,
         curiosity_engine: Optional[Any] = None,
         knowledge_client: Optional[Any] = None,
         wiki_client: Optional[Any] = None,
         mcp_client: Optional[Any] = None,
         gate: Optional[RemoteCallGate] = None,
-        on_speak_followup: Optional[Callable[[int, str, SecondThoughtPayload], Coroutine[Any, Any, bool]]] = None,
+        on_speak_followup: Optional[Callable[..., Any]] = None,
+        on_speak_pending_work: Optional[Callable[..., Any]] = None,
+        is_safe_boundary_fn: Optional[Callable[[], bool]] = None,
+        silence_grace_seconds: float = 2.0,
+        grace_sleep_fn: Optional[Callable[[float], Coroutine[Any, Any, None]]] = None,
+        *,
+        remote_llm: Optional[Any] = None,
     ) -> None:
-        self.remote_llm = remote_llm_client
+        self.remote_llm = remote_llm if remote_llm is not None else remote_llm_client
         self.memory = memory_store
-        self.context_manager = context_manager
-        self.task_ledger = task_ledger
+        self.context_manager = context_manager or ContextSummaryManager(memory_store)
+        self.task_ledger = task_ledger or TaskLedger()
         self.curiosity = curiosity_engine
         self.knowledge = knowledge_client
         self.wiki = wiki_client
         self.mcp = mcp_client
         self.gate = gate or RemoteCallGate()
         self.on_speak_followup = on_speak_followup
+        self.on_speak_pending_work = on_speak_pending_work
+        self.is_safe_boundary_fn = is_safe_boundary_fn
+        self.silence_grace_seconds = float(silence_grace_seconds)
+        self._has_custom_grace_sleep = grace_sleep_fn is not None
+        self._grace_sleep_fn = grace_sleep_fn or asyncio.sleep
 
         self._latest_turn_seq: int = 0
         self._pending_slot: Optional[PendingTurnAssessment] = None
         self._pending_worker_task: Optional[asyncio.Task[Any]] = None
         self._stored_turn_ids: set[str] = set()
+        self._spoken_supplement_turns: set[str] = set()
         self.cancelled_turn_ids: List[str] = []
+        self.deferred_or_discarded_turn_ids: List[str] = []
 
     def notify_user_activity(self, new_turn_sequence: int) -> None:
         """Advance the turn sequence counter when user speaks so stale spoken follow-ups are suppressed."""
         if new_turn_sequence > self._latest_turn_seq:
             self._latest_turn_seq = new_turn_sequence
 
+    def cancel_pending(self) -> None:
+        """Cancel any pending unstarted remote assessment and abort active slot drain."""
+        if self._pending_slot is not None and self._pending_slot.turn_id not in self._stored_turn_ids:
+            self.cancelled_turn_ids.append(self._pending_slot.turn_id)
+        self._pending_slot = None
+        if self._pending_worker_task is not None and not self._pending_worker_task.done():
+            self._pending_worker_task.cancel()
+
+    async def _invoke_speak_followup(self, item: PendingTurnAssessment, text: str, payload: SecondThoughtPayload) -> bool:
+        if self.on_speak_followup is None:
+            return False
+        try:
+            res = self.on_speak_followup(item.turn_sequence, text, payload)
+        except TypeError:
+            res = self.on_speak_followup(text, item.turn_id)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return True if res is None else bool(res)
+
+    async def _invoke_speak_pending_work(self, item: PendingTurnAssessment, text: str, payload: SecondThoughtPayload) -> bool:
+        if self.on_speak_pending_work is not None:
+            try:
+                res = self.on_speak_pending_work(item.turn_sequence, item.task_id or "", text, payload)
+            except TypeError:
+                res = self.on_speak_pending_work(text, item.turn_id)
+            if asyncio.iscoroutine(res):
+                res = await res
+            return True if res is None else bool(res)
+        return await self._invoke_speak_followup(item, text, payload)
+
+    def _is_safe_boundary(self) -> bool:
+        if self.is_safe_boundary_fn is None:
+            return True
+        try:
+            return bool(self.is_safe_boundary_fn())
+        except Exception:
+            return False
+
+    async def _wait_for_safe_boundary(
+        self,
+        *,
+        max_wait_s: float = 15.0,
+        poll_interval_s: float = 0.05,
+        abort_if_turn_changed_from: Optional[int] = None,
+        abort_if_task_cancelled_id: Optional[str] = None,
+    ) -> bool:
+        """Wait until there is no active playback, no user speech, and no newer pending user turn."""
+        if self.is_safe_boundary_fn is None:
+            if abort_if_turn_changed_from is not None and self._latest_turn_seq > abort_if_turn_changed_from:
+                return False
+            if abort_if_task_cancelled_id:
+                task = self.task_ledger.get_task(abort_if_task_cancelled_id)
+                if task and task.execution_status == TaskExecutionStatus.CANCELLED:
+                    return False
+            return True
+
+        deadline = time.monotonic() + max_wait_s
+        while True:
+            if abort_if_turn_changed_from is not None and self._latest_turn_seq > abort_if_turn_changed_from:
+                return False
+            if abort_if_task_cancelled_id:
+                task = self.task_ledger.get_task(abort_if_task_cancelled_id)
+                if task and task.execution_status == TaskExecutionStatus.CANCELLED:
+                    return False
+            if self._is_safe_boundary():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await self._grace_sleep_fn(poll_interval_s)
+
     def submit_turn(self, assessment: PendingTurnAssessment) -> asyncio.Task[Optional[SecondThoughtPayload]]:
         """Submit a user turn for parallel remote reflection.
 
         If an older unstarted assessment is waiting for the next 30-second slot,
-        the newest turn replaces it and the older pending assessment is marked cancelled.
+        the newest turn replaces it and the older pending assessment is marked cancelled,
+        UNLESS the older assessment is owed pending research work (`needs_research=True`).
         """
         self.notify_user_activity(assessment.turn_sequence)
 
         if self._pending_slot is not None and self._pending_slot.turn_id not in self._stored_turn_ids:
-            superseded_id = self._pending_slot.turn_id
-            self.cancelled_turn_ids.append(superseded_id)
-            logger.info(
-                "Turn %s superseded pending unstarted remote assessment %s",
-                assessment.turn_id,
-                superseded_id,
-            )
+            if self._pending_slot.needs_research:
+                # Preserve owed research across unrelated turns by running it independently
+                preserved_item = self._pending_slot
+                asyncio.create_task(self._run_preserved_assessment(preserved_item))
+            else:
+                superseded_id = self._pending_slot.turn_id
+                self.cancelled_turn_ids.append(superseded_id)
+                logger.info(
+                    "Turn %s superseded pending unstarted remote assessment %s",
+                    assessment.turn_id,
+                    superseded_id,
+                )
 
         self._pending_slot = assessment
 
         if self._pending_worker_task is None or self._pending_worker_task.done():
             self._pending_worker_task = asyncio.create_task(self._drain_latest_slot())
         return self._pending_worker_task
+
+    async def _run_preserved_assessment(self, item: PendingTurnAssessment) -> Optional[SecondThoughtPayload]:
+        try:
+            return await self._execute_assessment(item)
+        except asyncio.CancelledError:
+            logger.debug("Preserved remote assessment for turn %s cancelled", item.turn_id)
+            return None
+        except Exception as exc:
+            logger.warning("Preserved remote assessment for turn %s failed cleanly: %s", item.turn_id, exc)
+            return None
 
     async def _drain_latest_slot(self) -> Optional[SecondThoughtPayload]:
         last_result: Optional[SecondThoughtPayload] = None
@@ -240,11 +341,16 @@ class SecondThoughtController:
 
         if self.remote_llm is None:
             # Offline/no remote client configured: still persist any tool research findings into remote_context
-            if research_evidence_text:
+            task = self.task_ledger.get_task(item.task_id) if item.task_id else None
+            if research_evidence_text or (item.needs_research and task is not None):
+                spoken_text = self._build_pending_work_speech(item, research_evidence_text, None)
                 fallback_payload = SecondThoughtPayload(
                     decision=SecondThoughtDecision.USEFUL_ADDITION,
-                    remote_context_summary=f"Topic: {item.user_utterance[:45]}. Research: {research_evidence_text[:90]}",
-                    spoken_followup=finalize_complete_sentences(research_evidence_text, max_sentences=2),
+                    remote_context_summary=(
+                        f"Topic: {item.user_utterance[:45]}. "
+                        f"Research: {(research_evidence_text or (task.limitations if task else 'unavailable'))[:90]}"
+                    ),
+                    spoken_followup=spoken_text,
                     citations=citations,
                 )
                 await self._commit_result(item, fallback_payload)
@@ -252,6 +358,11 @@ class SecondThoughtController:
             return None
 
         def _is_superseded() -> bool:
+            if item.needs_research:
+                task = self.task_ledger.get_task(item.task_id) if item.task_id else None
+                if task and task.execution_status == TaskExecutionStatus.CANCELLED:
+                    return True
+                return False
             return (
                 self._pending_slot is not None
                 and self._pending_slot.turn_id != item.turn_id
@@ -276,13 +387,55 @@ class SecondThoughtController:
                 citations = list(dict.fromkeys(citations + extra_cites))
                 payload.citations = citations
                 payload.decision = SecondThoughtDecision.USEFUL_ADDITION
-                payload.spoken_followup = finalize_complete_sentences(extra_evidence, max_sentences=2)
+                payload.spoken_followup = finalize_complete_sentences(extra_evidence, max_sentences=3, max_words=85)
                 payload.remote_context_summary = (
                     f"Verified research on {item.user_utterance[:35]}: {extra_evidence[:100]}"
                 )
 
         await self._commit_result(item, payload)
         return payload
+
+    def _build_pending_work_speech(
+        self,
+        item: PendingTurnAssessment,
+        research_evidence_text: str,
+        payload: Optional[SecondThoughtPayload],
+    ) -> str:
+        """Synthesize concise spoken delivery for explicitly owed pending work (findings + partial/failure limitations)."""
+        task = self.task_ledger.get_task(item.task_id) if item.task_id else None
+        if task is not None and task.execution_status == TaskExecutionStatus.CANCELLED:
+            return ""
+
+        candidate = ""
+        if payload is not None and payload.spoken_followup and payload.spoken_followup.strip():
+            candidate = payload.spoken_followup.strip()
+        elif task is not None and task.synthesized_findings:
+            candidate = task.synthesized_findings.strip()
+        elif research_evidence_text:
+            candidate = research_evidence_text.strip()
+
+        if task is not None:
+            if task.execution_status == TaskExecutionStatus.PARTIALLY_SUCCEEDED:
+                lim = (task.limitations or "some sources were unavailable").rstrip(". ")
+                if candidate:
+                    if lim.lower() not in candidate.lower():
+                        candidate = f"{candidate.rstrip()} However, part of the search was limited: {lim}."
+                else:
+                    candidate = f"I found partial information on {task.topic}, though the search was limited: {lim}."
+            elif task.execution_status == TaskExecutionStatus.FAILED:
+                lim = (task.limitations or "external research sources could not be reached").rstrip(". ")
+                if not candidate:
+                    candidate = (
+                        f"I could not complete the search on {task.topic} because {lim}. "
+                        f"Based on local knowledge, I can only provide a partial answer right now."
+                    )
+                elif lim.lower() not in candidate.lower():
+                    candidate = f"{candidate.rstrip()} Note that live verification failed: {lim}."
+
+        if not candidate:
+            return ""
+        spoken = normalize_spoken_text(candidate)
+        return finalize_complete_sentences(spoken, max_sentences=4, max_words=95)
 
     async def _run_deep_research(
         self,
@@ -330,7 +483,9 @@ class SecondThoughtController:
                             {"query": q},
                             {"title": title, "url": url, "text": text_snip},
                         )
-                        excerpts.append(f"{title}: {text_snip}")
+                        entry = f"{title}: {text_snip}"
+                        if entry not in excerpts:
+                            excerpts.append(entry)
                         if url and url not in citations:
                             citations.append(url)
                         found_for_q = True
@@ -364,7 +519,9 @@ class SecondThoughtController:
                             {"query": q},
                             {"title": title, "url": url, "text": snip},
                         )
-                        excerpts.append(f"{title}: {snip}")
+                        entry = f"{title}: {snip}"
+                        if entry not in excerpts:
+                            excerpts.append(entry)
                         if url and url not in citations:
                             citations.append(url)
                         found_for_q = True
@@ -559,41 +716,112 @@ class SecondThoughtController:
             except Exception as exc:
                 logger.debug("Failed to enqueue curiosity questions: %s", exc)
 
-        # 4. Spoken follow-up gating:
-        # Only speak when decision is NECESSARY_CORRECTION or USEFUL_ADDITION,
-        # spoken_followup is substantive, and user has not moved on to a newer turn.
+        # 4. Spoken delivery policy (Section C):
+        # Case A — Explicitly owed pending work (needs_research=True or active TaskLedger task):
+        #   - Preserved across unrelated turns unless explicitly cancelled.
+        #   - Delivered concisely at a safe conversational boundary (no active playback,
+        #     no user speech, no newer pending user turn) WITHOUT the 2s grace period or 2-sentence cap.
+        #   - If research failed or partially succeeded, explains partial result and actual limitation.
+        is_owed_pending_work = bool(item.needs_research or item.task_id)
+        if is_owed_pending_work:
+            task = self.task_ledger.get_task(item.task_id) if item.task_id else None
+            if task is not None and task.execution_status == TaskExecutionStatus.CANCELLED:
+                logger.info(
+                    "Task %s for turn %d was cancelled; skipping spoken pending-work delivery",
+                    task.task_id,
+                    item.turn_sequence,
+                )
+                self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                return
+
+            spoken_pending = self._build_pending_work_speech(item, "", payload)
+            if spoken_pending and (self.on_speak_pending_work is not None or self.on_speak_followup is not None):
+                safe = await self._wait_for_safe_boundary(
+                    max_wait_s=15.0,
+                    abort_if_task_cancelled_id=item.task_id,
+                )
+                if not safe:
+                    logger.info(
+                        "Safe boundary not reached for pending work turn %d; deferring delivery",
+                        item.turn_sequence,
+                    )
+                    self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                    return
+
+                # Re-check task cancellation right before speaking
+                if task is not None and task.execution_status == TaskExecutionStatus.CANCELLED:
+                    self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                    return
+
+                delivered = await self._invoke_speak_pending_work(item, spoken_pending, payload)
+                if delivered and item.task_id:
+                    self.task_ledger.mark_delivery(item.task_id, TaskDeliveryStatus.DELIVERED)
+            return
+
+        # Case B — Optional remote insights (NO_RESPONSE_NEEDED, USEFUL_ADDITION, CLARIFICATION_REQUIRED):
+        #   - Stored silently in remote_context and memory by default.
+        #   - Permit at most ONE unsolicited spoken supplement per turn, ONLY for a material
+        #     NECESSARY_CORRECTION (max 2 sentences), at a safe boundary after silence_grace_seconds,
+        #     revalidating relevance immediately before delivery.
         if (
-            payload.decision
-            in (SecondThoughtDecision.NECESSARY_CORRECTION, SecondThoughtDecision.USEFUL_ADDITION)
+            payload.decision == SecondThoughtDecision.NECESSARY_CORRECTION
             and payload.spoken_followup
             and self.on_speak_followup is not None
         ):
+            if item.turn_id in self._spoken_supplement_turns:
+                logger.info("Turn %s already had an unsolicited spoken supplement; suppressing duplicate", item.turn_id)
+                self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                return
+
             if item.turn_sequence < self._latest_turn_seq:
                 logger.info(
-                    "Suppressing stale spoken follow-up for turn %d (current turn is %d); kept in remote_context",
+                    "Suppressing stale spoken correction for turn %d (current turn is %d); kept in remote_context",
                     item.turn_sequence,
                     self._latest_turn_seq,
                 )
+                self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                return
+
+            # Wait for safe boundary (no active playback, no user speech, no newer pending user turn)
+            safe_before = await self._wait_for_safe_boundary(
+                max_wait_s=10.0,
+                abort_if_turn_changed_from=item.turn_sequence,
+            )
+            if not safe_before:
+                self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                return
+
+            # Configurable silence grace period (default 2.0s) when safe boundary monitoring or custom grace sleep is active
+            if (self.is_safe_boundary_fn is not None or self._has_custom_grace_sleep) and self.silence_grace_seconds > 0.0:
+                await self._grace_sleep_fn(self.silence_grace_seconds)
+
+            # Revalidate relevance and safe boundary immediately before delivery
+            if item.turn_sequence < self._latest_turn_seq or not self._is_safe_boundary():
+                logger.info(
+                    "Discarding obsolete or unsafe unsolicited correction for turn %d after grace period",
+                    item.turn_sequence,
+                )
+                self.deferred_or_discarded_turn_ids.append(item.turn_id)
                 return
 
             spoken = normalize_spoken_text(payload.spoken_followup)
-            if payload.decision == SecondThoughtDecision.NECESSARY_CORRECTION:
-                low = spoken.lower()
-                if not any(
-                    low.startswith(prefix)
-                    for prefix in (
-                        "i need to correct",
-                        "let me correct",
-                        "let me refine",
-                        "allow me to correct",
-                        "correction",
-                    )
-                ):
-                    spoken = f"I need to correct something I just said. {spoken}"
+            low = spoken.lower()
+            if not any(
+                low.startswith(prefix)
+                for prefix in (
+                    "i need to correct",
+                    "let me correct",
+                    "let me refine",
+                    "allow me to correct",
+                    "correction",
+                )
+            ):
+                spoken = f"I need to correct something I just said. {spoken}"
 
             spoken = finalize_complete_sentences(spoken, max_sentences=2, max_words=55)
             if spoken:
-                delivered = await self.on_speak_followup(item.turn_sequence, spoken, payload)
+                self._spoken_supplement_turns.add(item.turn_id)
+                delivered = await self._invoke_speak_followup(item, spoken, payload)
                 if delivered and item.task_id:
                     self.task_ledger.mark_delivery(item.task_id, TaskDeliveryStatus.DELIVERED)
 

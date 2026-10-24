@@ -1,255 +1,255 @@
-# HAL 9000 Inside (Ubuntu Voice Assistant)
+# 🔴 HAL 9000 Inside
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-red.svg)](pyproject.toml)
+> *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-An autonomous local voice assistant for Ubuntu embodying the calm, polite, and precise persona of **HAL 9000** from *2001: A Space Odyssey*.
+[![Version](https://img.shields.io/badge/version-0.6.1-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
 
-HAL 9000 Inside integrates local streaming automatic speech recognition, vector-embedded conversational memory, Model Context Protocol (MCP) tool use and serving, Puppeteer headless web retrieval, OpenRouter LLM reasoning, and native 22,050 Hz Piper TTS speech synthesis with half-duplex feedback prevention.
-
----
-
-## Key Features
-
-- **Local Low-Latency Speech-to-Text (STT):** NVIDIA Parakeet TDT 0.6B v3 model integrated via Canonical's Myna streaming engine with dynamic voice activity detection (VAD) and silence endpointing.
-- **Persistent Conversational Memory:**
-  - Semantic vector search using embedded local **Qdrant** and normalized 384-dimensional **Multilingual E5 Small** ONNX embeddings.
-  - Complete timestamped conversational history and turn tracking stored in SQLite.
-- **Model Context Protocol (MCP) Dual Architecture:**
-  - **MCP Server (`hal9000-inside mcp`):** Exposes HAL's embedded memory and Puppeteer web tools over stdio to any MCP client (Antigravity, Cursor, Claude Desktop).
-  - **MCP Client:** HAL autonomously connects to configured MCP servers (defined in `~/.gemini/config/mcp_config.json`) and invokes external tools during speech reasoning.
-- **Puppeteer Headless Web Intelligence:** Integrated headless Chrome browsing and text extraction to fetch articles, documentation, and Wikipedia entries.
-- **Faithful HAL 9000 Voice Synthesis:** Resident Piper TTS neural engine outputting native 22,050 Hz mono audio with instant playback cancellation on interruption.
-- **Half-Duplex Audio Coordination:** Acoustic gating and cooldown windows prevent microphone self-triggering from speaker audio.
-- **Hardware Acceleration:** Auto-detection and seamless offload to NVIDIA GPUs (CUDA/TensorRT) and Intel GPUs, with graceful CPU fallback.
-- **Compact Terminal UI:** Clean single-line live VU/energy gauge, status emojis (👂 Listening, 🧠 Thinking, 🔴 Responding), and formatted dialog display.
+**HAL 9000 Inside** is a real-time, voice-native conversational assistant for Ubuntu Linux inspired by the iconic onboard heuristic computer from *2001: A Space Odyssey*. It combines a **bundled, supervised local SmolLM3-3B inference engine** (`llama-server` in non-reasoning mode across `intel-cpu`, `intel-gpu`, `nvidia-gpu`, and `auto`) with **parallel asynchronous OpenRouter second-thought reflection**, local neural speech recognition (**Myna / Parakeet TDT 0.6B**), persistent hybrid episodic & vector memory (**SQLite + Qdrant + Multilingual-E5**), a four-adapter **Knowledge Client** (Wikipedia, Wikidata, arXiv, Stack Exchange), and authentic **HAL 9000 Piper TTS** synthesis.
 
 ---
 
-## Architecture Overview
+## ✨ Key Capabilities
 
-```text
-       ┌────────────────────────┐
-       │   Microphone (ALSA)    │
-       └───────────┬────────────┘
-                   │ 16 kHz Mono PCM
-                   ▼
-       ┌────────────────────────┐
-       │  SimpleVAD & Half-     │
-       │  Duplex Audio Gating   │
-       └───────────┬────────────┘
-                   │ Speech Frames + Pre-roll
-                   ▼
-       ┌────────────────────────┐
-       │  Myna Parakeet TDT     │
-       │  0.6B v3 STT (ONNX)    │
-       └───────────┬────────────┘
-                   │ Transcribed User Utterance
-                   ▼
-       ┌────────────────────────┐       ┌─────────────────────────────┐
-       │  Conversational Memory │ ◄───► │ Local Qdrant + E5 Embeddings│
-       │  Manager (SQLite)      │       │ & SQLite Dialog Store       │
-       └───────────┬────────────┘       └─────────────────────────────┘
-                   │ Augmented Context
-                   ▼
-       ┌────────────────────────┐       ┌─────────────────────────────┐
-       │  HAL 9000 Reasoning    │ ◄───► │ MCP Client & Server         │
-       │  (OpenRouter / Gemma)  │       │ (Memory, Puppeteer, Web)    │
-       └───────────┬────────────┘       └─────────────────────────────┘
-                   │ Generated Response
-                   ▼
-       ┌────────────────────────┐
-       │  Piper HAL 9000 TTS    │
-       │  (22,050 Hz ONNX)      │
-       └───────────┬────────────┘
-                   │ 22.05 kHz Raw PCM
-                   ▼
-       ┌────────────────────────┐
-       │    Speakers (ALSA)     │
-       └────────────────────────┘
+- 🎙️ **True Streaming Speech & Calibrated Full-Duplex Barge-In**
+  - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from `llama-server` through a pre-segmentation sanitizer (`PreSegmentationSanitizer`), incremental sentence/clause segmenter (`IncrementalSpeechSegmenter`), overlapping `HalPiperTTS` synthesis (`22,050 Hz`), and ordered playback with bounded backpressure queues (`StreamingSpeechPipeline`).
+  - **Explicit Barge-In Capability Modes (`--barge-in auto|on|off`)**: Supports full-duplex acoustic barge-in with reference-aligned NLMS echo cancellation and double-talk hysteresis when PipeWire/PulseAudio AEC or a calibrated echo profile (`hal9000-inside calibrate-echo` / `validate-barge-in`) is present, degrading cleanly to safe half-duplex (`off`) otherwise.
+  - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only includes what the user actually heard.
+  - Push-to-Talk (`SPACE`), Mute toggle (`M`), Manual Sleep toggle (`S`), and instant Speech Interruption (`ESC` / `C`).
+- 🧠 **Bundled Local SmolLM3-3B + Parallel Remote Second-Thought Architecture**
+  - **Immediate Local Dialogue (`SmolLM3-3B`)**: Every accepted user turn is answered immediately by a bundled, single-owner supervised `llama-server` running `SmolLM3-3B-Q4_K_M.gguf` in verified non-reasoning mode (`--reasoning-budget 0`, `chat_template_kwargs: {"enable_thinking": false}`, `/no_think`).
+  - **Multi-Backend Hardware Discovery (`--local-engine`)**: Supports `intel-cpu` (OpenMP CPU), `intel-gpu` (Vulkan iGPU/Arc), `nvidia-gpu` (CUDA), and `auto` with strict backend isolation (never activates NVIDIA when an Intel-only engine is selected).
+  - **Parallel OpenRouter Second-Thought Reflection**: Concurrently with local generation and speech playback, a single-flight `SecondThoughtController` (enforcing at most 1 in-flight remote call and a minimum 30-second interval with newest-turn slot replacement) evaluates the turn, invokes deep research tools when needed, updates `<remote_context>`, and speaks concise follow-up corrections only when genuinely warranted.
+  - **Dual Bounded Context Summaries ($\le 64$ Tokens Each)**: Independently maintains and atomically persists `<remote_context>` and `<local_context>` in SQLite (`context_summaries`), tokenized via the bundled `llama-server /tokenize` endpoint and immediately purged on `memory.correct()` or `memory.forget()`.
+- 💾 **Hybrid Conversational & Semantic Memory**
+  - **SQLite** stores verbatim dialogue turns, segregated internal operational assessments (`internal_assessments` for `instant_thought` and `second_thought`), bounded context summaries (`context_summaries`), cognitive journal entries, curiosity state, and per-turn latency telemetry.
+  - **Local Qdrant + Multilingual-E5-Small (ONNX, 384-d)** provides semantic vector recall across `fact`, `preference`, `episode`, `correction`, `curiosity`, and `reflection` categories.
+- 💤 **Autonomous Sleep & Memory Consolidation Cycle**
+  - Automatically enters a biological-inspired **Sleep Mode** after configurable silence (`--sleep-after 2.0`, or manually via key `S` or headless `hal9000-inside sleep`) sharing the same `RemoteCallGate` 30-second cadence.
+  - Executes 4 cognitive phases:
+    1. **Episodic Replay**: Summarizes recent multi-turn dialogues into durable semantic memories.
+    2. **Memory Consolidation**: Deduplicates near-identical memories and resolves contradictions.
+    3. **Endogenous Curiosity**: Investigates open conversational threads via the four-adapter Knowledge Client.
+    4. **Predictive Rehearsal**: Pre-computes context briefs for anticipated user follow-ups.
+- 🌐 **Built-In Model Context Protocol (MCP) Server & Four-Adapter Knowledge Client**
+  - Exposes memory and structured research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
+  - Queries **Wikipedia**, **Wikidata**, **arXiv**, and **Stack Exchange** with SQLite caching and a deterministic research failure taxonomy (`no_matches`, `blocked_provider`, `quota_error`, `extraction_failed`, `synthesis_failed`).
+- 🔊 **Authentic HAL 9000 Voice (Piper ONNX TTS)**
+  - Bundled custom `hal.onnx` voice model (22,050 Hz) with sentence-by-sentence streaming synthesis (`speak_sentences`), markdown/reasoning-delimiter stripping, and hardware sample-rate adaptation.
+
+---
+
+## 🏗️ System Architecture
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                        HAL 9000 Inside (Interactive Loop)                    │
+├───────────────────┬──────────────────────────────────┬───────────────────────┤
+│   Audio Input     │       Cognitive Core             │     Audio Output      │
+│                   │                                  │                       │
+│  ALSA / Arecord   │  ┌────────────────────────────┐  │   Streaming Sentence  │
+│  or WavFileSource │  │ Context Summaries (≤64 tok)│  │   Splitter            │
+│        │          │  │ <remote_context>           │  │          │            │
+│        ▼          │  │ <local_context>            │  │          ▼            │
+│  SimpleVAD (100Hz │  └─────────────┬──────────────┘  │   HalPiperTTS (ONNX)  │
+│  BiquadHighPass)  │                ▼                 │   models/hal9000/     │
+│        │          │  ┌────────────────────────────┐  │   hal.onnx (22.05kHz) │
+│        ▼          │  │ Supervised Local SmolLM3   │  │          │            │
+│  ParakeetAdapter  │  │ llama-server (Non-Reason)  │  │          ▼            │
+│  (Myna ONNX STT)  │  │ intel-cpu|intel-gpu|nvidia │  │   OrderedSpeechQueue  │
+│        │          │  └─────────────┬──────────────┘  │   + Half-Duplex Gate  │
+│        └──────────┼────────────────┼─────────────────┼──────────┘            │
+│                   │                ▼                 │                       │
+│                   │  ┌────────────────────────────┐  │                       │
+│                   │  │ Parallel Second Thought    │  │                       │
+│                   │  │ OpenRouter (30s Gate,      │  │                       │
+│                   │  │ Single-Flight + Research)  │  │                       │
+│                   │  └─────────────┬──────────────┘  │                       │
+│                   │                ▼                 │                       │
+│                   │  ┌────────────────────────────┐  │                       │
+│                   │  │ MemoryStore (SQLite +      │  │                       │
+│                   │  │ Local Qdrant + E5 ONNX)    │  │                       │
+│                   │  └────────────────────────────┘  │                       │
+└───────────────────┴──────────────────────────────────┴───────────────────────┘
 ```
 
 ---
 
-## Installation & Setup
+## 📦 Installation
 
-### 1. System Requirements
+### Option 1: Install from Snap Package
 
-- **Operating System:** Ubuntu 22.04 LTS, 24.04 LTS, or newer Linux distributions.
-- **Python:** 3.10 or higher.
-- **System Utilities:** `alsa-utils` (`arecord`, `aplay`).
-- **Web Retrieval Dependencies:** Node.js (v18+), `google-chrome` or Chromium, and `puppeteer-core`.
-
-Install system dependencies:
 ```bash
-sudo apt-get update
-sudo apt-get install -y alsa-utils libasound2-dev google-chrome-stable
+sudo snap install --dangerous hal9000-inside_0.6.1_amd64.snap
+
+# Connect required hardware & credential interfaces
+sudo snap connect hal9000-inside:audio-record
+sudo snap connect hal9000-inside:audio-playback
+sudo snap connect hal9000-inside:personal-files
 ```
 
-### 2. Environment Setup
+### Option 2: Install from Source (Development / Virtualenv)
 
-Clone the repository and set up a Python virtual environment:
+#### 1. System Prerequisites (Ubuntu 24.04+)
 ```bash
-git clone https://github.com/gegout/hal9000-inside.git
+sudo apt update
+sudo apt install -y python3-venv python3-dev alsa-utils libasound2 libportaudio2 libvulkan1 libgomp1
+```
+
+#### 2. Python Environment & Editable Install
+```bash
+git clone https://github.com/cgegout/hal9000-inside.git
 cd hal9000-inside
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e .
-```
 
-Install Puppeteer for web retrieval:
-```bash
-npm install -g puppeteer-core
-```
-
-### 3. API Key Configuration
-
-HAL 9000 uses OpenRouter (or any OpenAI-compatible endpoint) for reasoning.
-
-Store your API key securely using the built-in CLI command:
-```bash
-hal9000-inside import-key
-```
-Alternatively, set environment variables or edit `~/.openrouter.config`:
-```bash
-export OPENROUTER_API_KEY="sk-or-v1-..."
+uv venv .venv
+uv pip install --python .venv/bin/python -e .
 ```
 
 ---
 
-## Usage
+## 🔑 Configuration
 
-### System Diagnostics
-Verify all models, checksums, hardware acceleration, audio devices, and credentials:
+### 1. OpenRouter API Key (`~/.openrouter.config`)
+For parallel remote second-thought reflection (`hal9000-inside run`), import your OpenRouter API key:
+```bash
+hal9000-inside import-key /path/to/your/openrouter.config
+```
+Or create `~/.openrouter.config` directly:
+```ini
+OPENROUTER_API_KEY=sk-or-v1-your-key-here
+MODEL=google/gemini-2.5-flash-lite
+```
+
+*(Note: You can also run 100% offline without any API key using `hal9000-inside runlocal`.)*
+
+### 2. Master Configuration (`~/.hal9000-inside/config.toml`)
+On first launch, HAL 9000 Inside automatically generates `~/.hal9000-inside/config.toml` organized into four layers:
+- `[cli]`: `auto_mode`, `push_to_talk`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
+- `[environment]`: `data_dir` (`~/.local/share/hal9000-inside`), `myna_socket_path`, `cuda_visible_devices`, `ze_affinity_mask`.
+- `[files]`: `openrouter_config_path`, `system_prompt_path`, `tts_model_path`, `e5_model_dir`, `parakeet_model_dir`.
+- `[engine]`: `[engine.llm]`, `[engine.audio]`, `[engine.sleep]`, `[engine.memory]`, `[engine.wikipedia]`, and `[engine.knowledge]`.
+
+---
+
+## 🚀 Usage & CLI Reference
+
+### 1. Run System Diagnostics (`doctor`)
+Verify audio capture/playback devices, bundled `SmolLM3-3B` GGUF integrity, `llama-server` backend availability (`intel-cpu`, `intel-gpu`, `nvidia-gpu`), ONNX Runtime providers, Piper TTS voice files, and OpenRouter credentials:
 ```bash
 hal9000-inside doctor
 ```
 
-### Start Voice Assistant
-Run interactive speech loop in auto voice-activity detection mode:
+### 2. Start Interactive Voice Assistant (`run`)
+Starts the full HAL 9000 architecture: immediate local `SmolLM3-3B` voice responses paired with parallel asynchronous OpenRouter second-thought reflection and background research:
 ```bash
+# Auto conversation mode with automatic local backend selection
 hal9000-inside run
+
+# Select a specific local SmolLM3 hardware engine
+hal9000-inside run --local-engine intel-gpu
+hal9000-inside run --local-engine intel-cpu
+hal9000-inside run --local-engine nvidia-gpu
+
+# Run with explicit barge-in mode (auto, on, off)
+hal9000-inside run --barge-in auto
+
+# Calibrate acoustic echo delay/attenuation and validate physical barge-in
+hal9000-inside calibrate-echo
+hal9000-inside validate-barge-in
+
+# Push-to-talk mode with custom ALSA capture device
+hal9000-inside run --push-to-talk --device hw:CARD=Talk,DEV=0
 ```
 
-Command-line options:
-- `--push-to-talk`: Enable manual spacebar push-to-talk instead of automatic silence detection.
-- `--device <NAME>`: Specify ALSA capture device (e.g. `hw:CARD=Audio,DEV=0`).
-- `--model <ID>`: Override reasoning model (e.g. `gemma4-e4b-ov` or `openai/gpt-4o-mini`).
-- `--endpoint <URL>`: Override OpenAI-compatible endpoint (e.g. `http://127.0.0.1:8336/v3`).
-- `--nvidia` / `--no-nvidia`: Force enable or disable NVIDIA GPU acceleration.
-- `--intel` / `--no-intel`: Force enable or disable Intel GPU acceleration.
+### 3. Start Local-Only Voice Assistant (`runlocal`)
+Runs exclusively on the local `SmolLM3-3B` model with zero external network calls:
+```bash
+# Default supervised local SmolLM3-3B on http://127.0.0.1:8089/v1
+hal9000-inside runlocal
 
-Interactive Keyboard Controls during execution:
-- `Space`: Push-to-Talk trigger
-- `C`: Cancel ongoing speech synthesis and playback immediately
-- `M`: Toggle microphone mute
-- `Q`: Clean shutdown
+# Specify local engine or custom Markdown system prompt
+hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/system_prompt.md
+```
 
----
+#### Interactive Keyboard Controls (`run` & `runlocal`)
+| Key | Action |
+| :--- | :--- |
+| **`SPACE`** | Trigger Push-to-Talk recording (when in PTT mode) |
+| **`M`** | Toggle Microphone Mute / Unmute |
+| **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode |
+| **`ESC` / `C`** | Immediately interrupt and cancel HAL's current speech output |
+| **`Q`** | Gracefully shut down HAL 9000 Inside |
 
-## Memory Management CLI
+### 4. Headless Cognitive Sleep Cycle (`sleep`)
+Run offline memory consolidation, episodic replay, and curiosity research without opening audio devices:
+```bash
+hal9000-inside sleep --for 10
+```
 
-Manage HAL 9000's embedded long-term memory directly from the terminal:
+### 5. Memory Inspection & Management (`memory`)
+```bash
+# Inspect all stored semantic memories
+hal9000-inside memory inspect
 
-- **Inspect all memories:**
-  ```bash
-  hal9000-inside memory inspect
-  ```
-- **Store a new fact or preference:**
-  ```bash
-  hal9000-inside memory remember --text "Commander Dave Bowman prefers concise status updates." --category fact
-  ```
-- **Update/correct a memory:**
-  ```bash
-  hal9000-inside memory correct --id <memory-id> --text "Commander Dave Bowman is mission pilot."
-  ```
-- **Delete a memory:**
-  ```bash
-  hal9000-inside memory forget --id <memory-id>
-  ```
-- **Reset all conversational memory:**
-  ```bash
-  hal9000-inside memory clear
-  ```
+# Semantic vector search across memories
+hal9000-inside memory search --query "diving preferences"
 
----
+# Manually store, correct, or forget a memory
+hal9000-inside memory remember --text "User is based in Paris" --category fact
+hal9000-inside memory correct --id <MEMORY_UUID> --text "User is based in Lyon"
+hal9000-inside memory forget --id <MEMORY_UUID>
+```
 
-## Model Context Protocol (MCP) Support
-
-### Running the MCP Server
-HAL 9000 can serve its memory and web retrieval tools to external AI agents and IDEs (such as Antigravity, Claude Desktop, Cursor):
-
+### 6. Model Context Protocol Server (`mcp`)
+Run HAL 9000's built-in stdio MCP server for external MCP clients:
 ```bash
 hal9000-inside mcp
 ```
 
-Exposed MCP Tools:
-- `memory_search(query, limit)`: Semantic retrieval over conversational memory.
-- `memory_inspect_all()`: List all stored long-term memories and facts.
-- `memory_get_recent_dialogue(limit)`: Retrieve previous dialog turns.
-- `memory_remember(text, category)`: Store facts or learned knowledge into vector store.
-- `web_search_wikipedia(query, language)`: Wikipedia headless retrieval via Puppeteer.
-- `web_fetch_page(url)`: Extract full readable markdown text from any web URL.
-
-### Client Configuration (`mcp_config.json`)
-To connect Antigravity or other MCP clients to HAL 9000, add to `~/.gemini/config/mcp_config.json`:
-```json
-{
-  "mcpServers": {
-    "hal9000": {
-      "command": "/home/cgegout/projects/hal9000-inside/.venv/bin/hal9000-inside",
-      "args": ["mcp"],
-      "env": {
-        "NODE_PATH": "/home/cgegout/.local/node_modules",
-        "CHROME_BIN": "/usr/bin/google-chrome"
-      }
-    }
-  }
-}
-```
-
 ---
 
-## Snap Packaging
+## 🧪 Testing
 
-HAL 9000 Inside is configured for strict confinement packaging with Ubuntu `core24`:
-
+Run the full deterministic regression suite with `pytest`:
 ```bash
-# Sync package contents and build Snap
-cp -r hal9000_inside snap_root/
-snap pack snap_root .
-```
-
-Install and connect interfaces:
-```bash
-sudo snap install --dangerous ./hal9000-inside_0.2.0_amd64.snap
-sudo snap connect hal9000-inside:audio-playback
-sudo snap connect hal9000-inside:audio-record
-sudo snap connect hal9000-inside:network
-sudo snap connect hal9000-inside:personal-files
+.venv/bin/pytest -q
 ```
 
 ---
 
-## Testing
+## 📂 Project Structure
 
-Run the test suite:
-```bash
-python3 -m unittest discover tests
+```text
+hal9000-inside/
+├── hal9000_inside/
+│   ├── assistant.py              # Main voice loop, turn orchestration & grounding
+│   ├── config.py                 # 4-layer ~/.hal9000-inside/config.toml loader
+│   ├── speech_norm.py            # Speech normalization, delimiter stripping & guards
+│   ├── task_ledger.py            # Research task truthfulness & failure taxonomy
+│   ├── audio/                    # ALSA capture/playback, BiquadHighPass, SimpleVAD, half-duplex
+│   ├── cli/                      # CLI subcommands (run, runlocal, sleep, memory, mcp, doctor)
+│   ├── cognition/                # ContextSummaryManager, SecondThoughtController, SleepManager
+│   ├── knowledge/                # 4-adapter KnowledgeClient (Wikipedia, Wikidata, arXiv, StackExchange)
+│   ├── llm/                      # Supervised LocalLlamaServer, LLMClient, prompts, TurnContext
+│   ├── mcp/                      # Built-in MCP server & client bridge
+│   ├── memory/                   # SQLite + Local Qdrant + Multilingual-E5 store
+│   ├── stt/                      # Bundled Myna Parakeet TDT 0.6B ONNX speech recognition
+│   ├── tts/                      # HalPiperTTS streaming voice synthesis & OrderedSpeechQueue
+│   └── ui/                       # Terminal UI with HAL 9000 status & mood indicators
+├── models/
+│   ├── hal9000/                  # Bundled HAL 9000 Piper ONNX voice & system_prompt.md
+│   └── smollm3-3b/               # Bundled SmolLM3-3B-Q4_K_M.gguf model weights
+├── snap_root/runtimes/           # Bundled llama-server binaries (cpu, vulkan, cuda)
+├── docs/                         # ADRs, decisions log, and stage verification reports
+├── tests/                        # Unit, integration, and multi-turn regression suites
+├── pyproject.toml                # Python package metadata & dependencies
+└── snapcraft.yaml                # Strict-confinement core24 Snap packaging definition
 ```
 
 ---
 
-## Acknowledgements
+## 📄 License
 
-- **Canonical Myna Developer Team:** We would like to express our deepest gratitude to Canonical's [Myna](https://github.com/canonical/myna) team. Their outstanding work on low-latency streaming speech-to-text, WebSocket/Unix socket IPC architectures, and Parakeet TDT adapters served as the foundational building blocks for HAL 9000 Inside's speech recognition pipeline.
-- **Piper TTS Project:** High-quality, fast local neural text-to-speech engine.
-- **NVIDIA NeMo Parakeet Team:** Fast, robust streaming speech recognition models.
-- **Qdrant & HuggingFace / intfloat:** Vector similarity search engine and Multilingual E5 embedding models.
-
----
-
-## License
-
-This project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.

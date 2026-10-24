@@ -356,3 +356,55 @@ class LLMRouter:
             max_tokens=max_tokens,
         )
         return res
+
+    async def stream_response(
+        self,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.2,
+        max_tokens: int = 72,
+        stop: Optional[List[str]] = None,
+        cancel_scope: Optional[Any] = None,
+    ):
+        """Stream tokens from the preferred local or remote client with automatic fallback."""
+        target = self.local_client if (self.local_client and self.choose_route() == "local") else (self.remote_client or self.local_client)
+        if target is None:
+            raise RuntimeError("No LLM client configured for streaming.")
+
+        if hasattr(target, "stream_response"):
+            try:
+                async for chunk in target.stream_response(
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stop=stop,
+                    cancel_scope=cancel_scope,
+                ):
+                    if cancel_scope is not None and getattr(cancel_scope, "is_cancelled", False):
+                        break
+                    yield chunk
+                return
+            except TypeError:
+                async for chunk in target.stream_response(
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ):
+                    if cancel_scope is not None and getattr(cancel_scope, "is_cancelled", False):
+                        break
+                    yield chunk
+                return
+
+        res, _, _ = await self.generate(
+            messages=messages,
+            tools=None,
+            return_dict=False,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop=stop,
+        )
+        if isinstance(res, dict):
+            text = str(res.get("content") or "")
+        else:
+            text = str(res or "")
+        if text:
+            yield text
