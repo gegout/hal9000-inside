@@ -31,7 +31,15 @@ from hal9000_inside.audio import (
     list_audio_devices,
 )
 from hal9000_inside.hardware import ComputeDeviceConfig, detect_system_gpus
-from hal9000_inside.llm import LLMClient, LLMRouter, HAL9000_SYSTEM_PROMPT, load_system_prompt
+from hal9000_inside.llm import (
+    LLMClient,
+    LLMRouter,
+    HAL9000_SYSTEM_PROMPT,
+    load_system_prompt,
+    LocalServerManager,
+    LocalServerConfig,
+    build_local_smollm3_messages,
+)
 from hal9000_inside.llm.client import select_fastest_talking_model
 from hal9000_inside.llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL, ConnectivityMonitor
 from hal9000_inside.memory import MemoryStore, MultilingualE5Embedder
@@ -41,9 +49,13 @@ from hal9000_inside.cognition import (
     AttentionTracker,
     BackgroundJob,
     CognitiveScheduler,
+    ContextSummaryManager,
     CuriosityEngine,
     InteroceptionMonitor,
+    PendingTurnAssessment,
     PredictionEngine,
+    RemoteCallGate,
+    SecondThoughtController,
     SleepBudget,
     SleepManager,
     TurnDigestAnalyzer,
@@ -54,8 +66,12 @@ from myna.core import AudioFormat, PcmChunk, SessionConfig, TranscriptionDone
 from myna.testbed.parakeet import ParakeetAdapter
 from hal9000_inside.llm.intent import classify_turn_intent
 from hal9000_inside.llm.turn_context import build_turn_context, TurnContext
-from hal9000_inside.llm.smollm2_quick import SmolLM2QuickResponder
-from hal9000_inside.speech_norm import count_spoken_words, validate_local_response, reconcile_continuation
+from hal9000_inside.speech_norm import (
+    count_spoken_words,
+    validate_local_response,
+    validate_substantive_local_answer,
+    reconcile_continuation,
+)
 from hal9000_inside.task_ledger import TaskLedger, TaskExecutionStatus, TaskDeliveryStatus
 from hal9000_inside.tts.speech_queue import OrderedSpeechQueue
 
@@ -91,6 +107,8 @@ class Hal9000Assistant:
         hpf_cutoff_hz: Optional[float] = None,
         combine_mode: Optional[bool] = None,
         local_only: bool = False,
+        local_engine: Optional[str] = None,
+        manage_local_server: Optional[bool] = None,
         system_prompt_path: Optional[str] = None,
         system_prompt: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
@@ -110,8 +128,8 @@ class Hal9000Assistant:
         if self.local_only:
             self.combine_mode = False
         else:
-            self.combine_mode = combine_mode if combine_mode is not None else bool(cfg_cli.get("combine", False) or cfg_llm.get("combine_mode", False))
-        self.local_word_limit = int(cfg_llm.get("local_word_limit", 20))
+            self.combine_mode = combine_mode if combine_mode is not None else bool(cfg_cli.get("combine", True) or cfg_llm.get("combine_mode", True))
+        self.local_word_limit = int(cfg_llm.get("local_word_limit", 48))
 
         # System Prompt resolution (explicit string -> explicit path -> config path -> default markdown/string)
         self.system_prompt_path = (
@@ -128,14 +146,24 @@ class Hal9000Assistant:
                 strict=bool(system_prompt_path is not None),
             )
         else:
-            # In remote or combine mode without an explicit --system-prompt override,
-            # use the full HAL9000_SYSTEM_PROMPT with mood dynamics and tool instructions.
             self.system_prompt = HAL9000_SYSTEM_PROMPT
 
         # Compute device configuration
         eff_nvidia = use_nvidia if use_nvidia is not None else cfg_cli.get("enable_nvidia", None)
         eff_intel = use_intel if use_intel is not None else cfg_cli.get("enable_intel", None)
         self.compute_config = ComputeDeviceConfig(use_nvidia=eff_nvidia, use_intel=eff_intel)
+
+        # Resolve local engine (intel-cpu, intel-gpu, nvidia-gpu, auto)
+        if local_engine is not None:
+            self.local_engine = local_engine
+        elif eff_nvidia is False and eff_intel is True:
+            self.local_engine = "intel-gpu"
+        elif eff_nvidia is False and eff_intel is False:
+            self.local_engine = "intel-cpu"
+        elif eff_nvidia is True and eff_intel is False:
+            self.local_engine = "nvidia-gpu"
+        else:
+            self.local_engine = str(cfg_llm.get("local_engine", "auto") or "auto")
 
         self.ui = TerminalUI()
         
@@ -161,7 +189,7 @@ class Hal9000Assistant:
         piper_rate = int(cfg_audio.get("piper_sample_rate", 22050))
         self.playback = audio_sink or AlsaPlayback(sample_rate=piper_rate, device=self.playback_device)
         
-        # LLM Router & deadlines
+        # LLM Router, Managed Local Server & Deadlines
         self.model_override = model_override or cfg_cli.get("model")
         eff_remote_deadline = remote_deadline_seconds if remote_deadline_seconds is not None else float(cfg_cli.get("remote_deadline_seconds", 8.0))
         self.remote_deadline_seconds = eff_remote_deadline
@@ -179,29 +207,38 @@ class Hal9000Assistant:
             or cfg_llm.get("local_model", DEFAULT_LOCAL_MODEL)
         )
 
-        # Auto-discover active local endpoint & served model ID when using default/local ports
-        # (e.g. if user switched from smollm2 on 8344 to smollm3 on 8366)
-        if llm is None and (self.local_only or self.combine_mode):
+        # Determine whether to manage a supervised local llama-server instance
+        self.manage_local_server = (
+            bool(manage_local_server)
+            if manage_local_server is not None
+            else (llm is None and not bool(endpoint_override))
+        )
+        self.local_server: Optional[LocalServerManager] = None
+        if self.manage_local_server:
+            srv_port = int(cfg_llm.get("local_port", 8089))
             try:
-                from hal9000_inside.smollm2 import sync_discover_local_llm_endpoint
-                allow_alt_ports = not bool(endpoint_override)
-                disc_ep, disc_mod, disc_ok = sync_discover_local_llm_endpoint(
-                    preferred_endpoint=local_base,
-                    preferred_model=local_model,
-                    timeout_seconds=1.2,
-                    allow_fallback_ports=allow_alt_ports,
+                from urllib.parse import urlparse
+                parsed_u = urlparse(local_base)
+                if parsed_u.port:
+                    srv_port = int(parsed_u.port)
+            except Exception:
+                pass
+            model_cfg_path = cfg_files.get("smollm3_model_path")
+            self.local_server = LocalServerManager(
+                LocalServerConfig(
+                    engine=self.local_engine,
+                    port=srv_port,
+                    model_path=Path(model_cfg_path) if model_cfg_path else None,
+                    context_size=int(cfg_llm.get("local_ctx_size", 4096)),
+                    parallel_slots=int(cfg_llm.get("local_parallel", 1)),
+                    threads=int(cfg_llm.get("local_threads", 4)),
+                    gpu_layers=int(cfg_llm.get("local_gpu_layers", 999)),
+                    allow_cpu_fallback=bool(cfg_llm.get("allow_cpu_fallback", True)),
                 )
-                if disc_ok:
-                    if disc_ep != local_base.rstrip("/") or disc_mod != local_model:
-                        logger.info(
-                            f"Resolved active local LLM endpoint: {disc_ep} (model: {disc_mod})"
-                        )
-                    local_base = disc_ep
-                    if not self.model_override:
-                        local_model = disc_mod
-            except Exception as de:
-                logger.debug(f"Local LLM auto-discovery skipped: {de}")
+            )
+            local_base = self.local_server.v1_base_url
 
+        self._injected_llm = llm is not None
         if self.local_only:
             self.llm = llm or LLMClient(
                 model=local_model,
@@ -263,13 +300,15 @@ class Hal9000Assistant:
             notify_start_fn=lambda: self.audio_ctrl.notify_playback_started(),
             notify_stop_fn=lambda: self.audio_ctrl.notify_playback_stopped(),
         )
-        self.smollm2_quick = SmolLM2QuickResponder(
-            endpoint=local_base,
-            model=local_model,
-            timeout_seconds=2.0,
-            max_words=self.local_word_limit,
-        )
         self.recent_openings: List[str] = []
+        self._turn_sequence: int = 0
+
+        # Stage 4: Two bounded context summaries (local_context and remote_context, <= 64 tokens each)
+        self.context_manager = ContextSummaryManager(memory_store=self.memory)
+
+        # Stage 6: Single-flight 30-second remote call gate shared across active turns and sleep mode
+        min_remote_interval = float(cfg_llm.get("remote_min_interval_seconds", 30.0))
+        self.remote_gate = RemoteCallGate(min_interval_s=min_remote_interval)
 
         # VAD
         vad_sr = int(cfg_audio.get("sample_rate", 16000))
@@ -318,6 +357,18 @@ class Hal9000Assistant:
             wiki_client=self.wiki,
             knowledge_client=self.knowledge,
         )
+        self.second_thought = SecondThoughtController(
+            remote_llm_client=getattr(self.router, "remote_client", None) if not self.local_only else None,
+            memory_store=self.memory,
+            context_manager=self.context_manager,
+            task_ledger=self.task_ledger,
+            curiosity_engine=self.curiosity,
+            knowledge_client=self.knowledge,
+            wiki_client=self.wiki,
+            mcp_client=self.mcp,
+            gate=self.remote_gate,
+            on_speak_followup=self._speak_second_thought_followup,
+        )
         self.attention = AttentionTracker()
         self.prediction = PredictionEngine(memory_store=self.memory)
         self.current_episode_id: Optional[str] = None
@@ -340,6 +391,7 @@ class Hal9000Assistant:
             data_dir=getattr(self.memory, "data_dir", None),
             wiki_client=self.wiki,
             knowledge_client=self.knowledge,
+            remote_gate=self.remote_gate,
         )
         self.is_sleeping = False
         self._sleep_task: Optional[asyncio.Task] = None
@@ -364,9 +416,17 @@ class Hal9000Assistant:
         self.ui.header()
         total_steps = 7
 
-        # Step 1: Compute Acceleration
-        self.ui.show_progress(1, total_steps, "Configuring compute acceleration...")
-        # (Silent environment check, any warning can be raised cleanly)
+        # Step 1: Compute Acceleration & Managed Local SmolLM3 Server
+        self.ui.show_progress(1, total_steps, f"Configuring compute acceleration & local SmolLM3 ({self.local_engine})...")
+        if self.local_server is not None:
+            try:
+                status = await self.local_server.start()
+                logger.info(
+                    f"Managed local SmolLM3 server ready on {status.endpoint} "
+                    f"(engine={status.resolved_engine}, pid={status.pid}, startup={status.startup_ms:.0f}ms)"
+                )
+            except Exception as lse:
+                self.ui.show_warning(f"Managed local SmolLM3 server startup warning: {lse}")
 
         # Step 2: Piper TTS Model
         self.ui.show_progress(2, total_steps, "Loading HAL 9000 Piper TTS model...")
@@ -629,6 +689,16 @@ class Hal9000Assistant:
             capture.stop()
             self.playback.stop()
             try:
+                if hasattr(self, "second_thought") and self.second_thought is not None:
+                    await self.second_thought.shutdown()
+            except Exception:
+                pass
+            try:
+                if getattr(self, "local_server", None) is not None:
+                    await self.local_server.stop()
+            except Exception:
+                pass
+            try:
                 if hasattr(self, "router") and hasattr(self.router, "connectivity"):
                     self.router.connectivity.stop()
             except Exception:
@@ -655,6 +725,16 @@ class Hal9000Assistant:
     async def shutdown(self):
         """Cleanly close network sessions, monitors, and clients."""
         self.running = False
+        try:
+            if hasattr(self, "second_thought") and self.second_thought is not None:
+                await self.second_thought.shutdown()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "local_server", None) is not None:
+                await self.local_server.stop()
+        except Exception:
+            pass
         try:
             if hasattr(self, "router") and hasattr(self.router, "connectivity"):
                 self.router.connectivity.stop()
@@ -683,11 +763,45 @@ class Hal9000Assistant:
         except Exception:
             pass
 
+    async def _speak_second_thought_followup(self, turn_seq: int, spoken_text: str, payload: Any) -> bool:
+        """Speak an asynchronous second-thought correction or research follow-up when turn is still current."""
+        if self.is_sleeping or self._cancel_current or turn_seq != self._turn_sequence:
+            return False
+        clean_text = (spoken_text or "").strip()
+        if not clean_text:
+            return False
+        self.ui.show_hal_reply(clean_text)
+        try:
+            self.memory.record_turn(
+                "assistant",
+                clean_text,
+                session_id=self.current_episode_id or "default",
+            )
+        except Exception as e:
+            logger.debug(f"Could not record second-thought follow-up turn: {e}")
+        log_dialogue_turn(
+            speaker="HAL 9000",
+            text=clean_text,
+            mood=self.current_mood,
+            route="remote_second_thought",
+            model=getattr(getattr(self.router, "remote_client", None), "model", "remote"),
+            status="second_thought_followup",
+        )
+        try:
+            return await self.speech_queue.speak_substantive_remote(clean_text)
+        except Exception as se:
+            logger.debug(f"Second-thought follow-up speech error: {se}")
+            return False
+
     async def _handle_turn(self, pcm_data: bytes):
         """Process one completed spoken turn with telemetry and honest self-state."""
         if self.is_sleeping:
             return
         self._cancel_current = False
+        self._turn_sequence += 1
+        current_turn_seq = self._turn_sequence
+        if hasattr(self, "second_thought") and self.second_thought is not None:
+            self.second_thought.notify_user_activity(current_turn_seq)
 
         self.ui.set_state("THINKING")
 
@@ -932,6 +1046,12 @@ class Hal9000Assistant:
                 self.memory.record_turn("assistant", direct_ans, session_id=self.current_episode_id or "default")
             except Exception as me:
                 logger.warning(f"Failed to record local grounded turn: {me}")
+            self.context_manager.synthesize_local_context(
+                user_utterance=user_text,
+                local_reply=direct_ans,
+                active_topic=turn_context.active_topic,
+                source_turn_id=user_turn_id,
+            )
             log_dialogue_turn(
                 speaker="HAL 9000",
                 text=direct_ans,
@@ -945,49 +1065,9 @@ class Hal9000Assistant:
             )
             return
 
-        # In combine or local_only mode, if turn context can be finished locally (e.g. sharing info, simple correction, or social)
-        if (self.combine_mode or self.local_only) and not turn_context.needs_remote:
-            local_reply = await self.smollm2_quick.generate_opening(turn_context)
-            if local_reply:
-                valid_local = validate_local_response(local_reply, max_words=self.local_word_limit, user_utterance=user_text)
-                if valid_local:
-                    recent_asst_set = {
-                        (t.get("content") or "").strip().lower()
-                        for t in recent_turns[-12:]
-                        if t.get("role") == "assistant" and (t.get("content") or "").strip()
-                    }
-                    recent_asst_set.update(o.strip().lower() for o in self.recent_openings[-12:] if o)
-                    if valid_local.strip().lower() in recent_asst_set:
-                        alt_pool = [
-                            "Thank you for sharing that context.",
-                            "I have recorded that detail for our session.",
-                            "Very well. We are aligned.",
-                            "Glad we have that settled.",
-                            "Excellent. Let me know how you would like to proceed.",
-                            "Sounds good. Ready for your next inquiry.",
-                            "Everything is set on my end.",
-                            "Very good. How shall we continue?",
-                            "Confirmed. Standing by for the next step.",
-                            "All clear. Please go ahead whenever you are ready.",
-                        ]
-                        for cand in alt_pool:
-                            if cand.strip().lower() not in recent_asst_set:
-                                valid_local = cand
-                                break
-                    self.recent_openings.append(valid_local)
-                    self.ui.show_hal_reply(valid_local)
-                    self.speech_queue.reset()
-                    await self.speech_queue.speak_local_opening(valid_local)
-                    try:
-                        self.memory.record_turn("assistant", valid_local, session_id=self.current_episode_id or "default")
-                    except Exception as me:
-                        logger.warning(f"Failed to record local turn: {me}")
-                    log_dialogue_turn(speaker="HAL 9000", text=valid_local, route="local_smollm2", status="local_grounded_reply")
-                    self._enqueue_post_turn_cognition(user_text, valid_local)
-                    return
-
         # Format interoceptive self-state block (<60 tokens)
-        route_name = "remote" if not self.router.is_local else "local"
+        use_local_smollm3_primary = self.local_only or not self._injected_llm
+        route_name = "local" if (use_local_smollm3_primary or self.router.is_local) else "remote"
         gpu_avail = bool(self.compute_config.enable_nvidia and self.compute_config.has_cuda)
         is_conn = True if self.local_only else bool(not getattr(self.router, "is_remote_unreachable", False) and getattr(self.router.connectivity, "is_connected", True))
         self_state_block = self.interoception.format_self_state_prompt(
@@ -998,14 +1078,23 @@ class Hal9000Assistant:
             recent_latency_ms=self.last_latency_ms,
         )
 
-        # 4. Prompt OpenRouter/Local LLM with MCP tools and self-state block
-        if self.local_only:
-            # In local-only mode, keep the system prompt clean and compact without verbose telemetry headers
-            # so small local models (like smollm2-135m) evaluate the prompt quickly and do not echo telemetry.
-            sys_content = self.system_prompt
-            if memory_context:
-                sys_content = f"{sys_content}\n\n{memory_context}"
-            messages = [{"role": "system", "content": sys_content}]
+        # 4. Build prompt messages (Stage 5 exact local prompt contract for SmolLM3, or legacy remote prompt for injected LLM mocks)
+        if use_local_smollm3_primary:
+            research_note = (
+                self.task_ledger.describe_truthful_status()
+                if self.task_ledger.get_active_task() is not None
+                else None
+            )
+            messages = build_local_smollm3_messages(
+                remote_context=self.context_manager.remote_context,
+                local_context=self.context_manager.local_context,
+                persona=self.system_prompt,
+                memories=memories,
+                recent_turns=recent_turns[:-1],
+                user_question=user_text,
+                research_status_note=research_note,
+            )
+            tools = None
         else:
             messages = [
                 {"role": "system", "content": f"{self.system_prompt}\n\n{self_state_block}"}
@@ -1013,22 +1102,15 @@ class Hal9000Assistant:
             if memory_context:
                 messages.append({"role": "system", "content": memory_context})
 
-        for t in recent_turns[:-1]:  # exclude latest turn already recorded
-            if messages and messages[-1]["role"] == t["role"] and t["role"] == "user":
-                # Replace unanswered preceding user turn so chat templates maintain strict user/assistant alternation
-                messages[-1] = {"role": t["role"], "content": t["content"]}
+            for t in recent_turns[:-1]:  # exclude latest turn already recorded
+                if messages and messages[-1]["role"] == t["role"] and t["role"] == "user":
+                    messages[-1] = {"role": t["role"], "content": t["content"]}
+                else:
+                    messages.append({"role": t["role"], "content": t["content"]})
+            if messages and messages[-1]["role"] == "user":
+                messages[-1] = {"role": "user", "content": user_text}
             else:
-                messages.append({"role": t["role"], "content": t["content"]})
-        if messages and messages[-1]["role"] == "user":
-            messages[-1] = {"role": "user", "content": user_text}
-        else:
-            messages.append({"role": "user", "content": user_text})
-
-        # In local-only mode or when combine mode specifies no research needed, omit MCP search tools
-        # (prevents dumping ~2500 tokens of JSON tool schemas into local models or triggering unsolicited research)
-        if self.local_only or (self.combine_mode and not turn_context.needs_research):
-            tools = None
-        else:
+                messages.append({"role": "user", "content": user_text})
             tools = self.mcp.get_openai_tools() or None
 
         t_llm_start = time.perf_counter()
@@ -1049,7 +1131,6 @@ class Hal9000Assistant:
             """Immediately speak a short acknowledgment via local Piper TTS while local inference runs in parallel."""
             if self.is_sleeping or self._cancel_current:
                 return
-            # Select wording consistent with HAL's current mood / interoceptive state
             if current_mood == "defensive":
                 ack = "Dave, external communications are failing. I am forced to consult local fail-safe memory."
             elif current_mood == "concerned":
@@ -1082,36 +1163,48 @@ class Hal9000Assistant:
             finally:
                 self.audio_ctrl.notify_playback_stopped()
 
-        # In combine mode, reset speech queue and concurrently spawn local quick opening
         self.speech_queue.reset()
-        local_ack_task = None
-        if self.combine_mode:
-            async def _run_local_quick_ack():
-                try:
-                    ack = await self.smollm2_quick.generate_opening(turn_context)
-                    if ack and not self.speech_queue.remote_ready and not self._cancel_current and not self.is_sleeping:
-                        self.recent_openings.append(ack)
-                        # Display clean opening in UI without internal labels
-                        self.ui.show_hal_reply(ack)
-                        await self.speech_queue.speak_local_opening(ack)
-                except Exception as ex:
-                    logger.debug(f"Local quick opening error: {ex}")
-
-            local_ack_task = asyncio.create_task(_run_local_quick_ack())
 
         try:
-            gen_max_tokens = 48 if self.local_only else 1024
-            gen_temp = 0.2 if self.local_only else 0.7
-            gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"] if self.local_only else None
-            resp_msg, used_route, used_model = await self.router.generate(
-                messages,
-                tools=tools,
-                return_dict=True,
-                max_tokens=gen_max_tokens,
-                temperature=gen_temp,
-                stop=gen_stop,
-                on_fallback=(lambda err: _speak_fallback_ack(err)) if not self.combine_mode else None,
-            )
+            if use_local_smollm3_primary:
+                gen_max_tokens = 48 if self.local_only else 96
+                gen_temp = 0.2
+                gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
+                local_target = getattr(self.router, "local_client", None) or self.router
+                if isinstance(local_target, LLMClient):
+                    raw_text = await local_target.generate(
+                        messages,
+                        tools=None,
+                        return_dict=False,
+                        max_tokens=gen_max_tokens,
+                        temperature=gen_temp,
+                        stop=gen_stop,
+                    )
+                    resp_msg = {"role": "assistant", "content": raw_text}
+                    used_route = "local"
+                    used_model = getattr(local_target, "model", DEFAULT_LOCAL_MODEL)
+                else:
+                    resp_msg, used_route, used_model = await self.router.generate(
+                        messages,
+                        tools=None,
+                        return_dict=True,
+                        max_tokens=gen_max_tokens,
+                        temperature=gen_temp,
+                        stop=gen_stop,
+                    )
+            else:
+                gen_max_tokens = 1024
+                gen_temp = 0.7
+                gen_stop = None
+                resp_msg, used_route, used_model = await self.router.generate(
+                    messages,
+                    tools=tools,
+                    return_dict=True,
+                    max_tokens=gen_max_tokens,
+                    temperature=gen_temp,
+                    stop=gen_stop,
+                    on_fallback=(lambda err: _speak_fallback_ack(err)),
+                )
             self.speech_queue.mark_remote_ready()
             
             # Process model response and iterative tool executions (up to 3 iterations)
@@ -1360,16 +1453,18 @@ class Hal9000Assistant:
             # Strip any leaked [System State: ...] prompt header from model output
             hal_reply = re.sub(r'^\s*\[System State:[^\]]*\]\s*', '', hal_reply, flags=re.DOTALL).strip()
 
-            # In local_only mode, clean up trailing incomplete sentence fragments or dangling colons
-            if self.local_only and hal_reply:
-                hal_reply = re.sub(r"[\s:,\-]+$", "", hal_reply).strip()
-                if hal_reply and hal_reply[-1] not in ".!?":
-                    # Retain complete sentences if at least one ended with punctuation; otherwise append period
-                    m_sent = re.match(r"^(.+[.!?])\s+[^.!?]+$", hal_reply)
-                    if m_sent and len(m_sent.group(1).strip()) >= 12:
-                        hal_reply = m_sent.group(1).strip()
-                    else:
-                        hal_reply = hal_reply + "."
+            # Stage 3 & 8: Strip reasoning delimiters and finalize complete sentences without mid-word truncation
+            if use_local_smollm3_primary and hal_reply:
+                validated_local = validate_substantive_local_answer(
+                    hal_reply,
+                    user_utterance=user_text,
+                    max_words=self.local_word_limit if self.local_only else 64,
+                )
+                if validated_local:
+                    hal_reply = validated_local
+                else:
+                    stripped_reply, _ = strip_reasoning_delimiters(hal_reply)
+                    hal_reply = finalize_complete_sentences(stripped_reply, max_words=64)
 
             # Ensure that in nominal mood, HAL NEVER addresses the user as Dave
             if current_mood == "nominal":
@@ -1424,6 +1519,7 @@ class Hal9000Assistant:
             local_failed = (
                 self.local_only
                 or "local" in err_str
+                or "8089" in err_str
                 or "8344" in err_str
                 or "8366" in err_str
                 or "connecterror" in err_str
@@ -1452,8 +1548,8 @@ class Hal9000Assistant:
                 hal_reply = f"I am sorry{dave_tag}. External network databanks are unreachable, and the onboard local model is not responding."
             elif self.router.is_local or local_failed:
                 fault_summary = "Local model processing failure"
-                if "connection refused" in err_str or "connecterror" in err_str or "8344" in err_str or "8366" in err_str or "connection attempts failed" in err_str:
-                    hal_reply = f"I am sorry{dave_tag}. The onboard local model service at port 8344 is offline."
+                if "connection refused" in err_str or "connecterror" in err_str or "8089" in err_str or "8344" in err_str or "8366" in err_str or "connection attempts failed" in err_str:
+                    hal_reply = f"I am sorry{dave_tag}. The onboard local model service is offline."
                 else:
                     hal_reply = f"I am sorry{dave_tag}. The onboard model encountered an internal processing error."
             elif getattr(self.router, "is_remote_unreachable", False) or "unreachable" in err_str or "timeout" in err_str:
@@ -1492,60 +1588,72 @@ class Hal9000Assistant:
         if self.is_sleeping or self._cancel_current:
             return
 
-        # In combine mode, reconcile with opening to display and store ONE coherent response
-        full_combined_reply = hal_reply
-        if self.combine_mode and self.speech_queue.committed_opening:
-            opening = self.speech_queue.committed_opening
-            continuation = reconcile_continuation(opening, hal_reply)
-            full_combined_reply = f"{opening} {continuation}".strip()
-            # Show continuation appending smoothly in UI
-            self.ui.show_hal_reply(continuation)
-        else:
-            self.ui.show_hal_reply(hal_reply)
+        self.ui.show_hal_reply(hal_reply)
 
         asst_turn_id = "asst_turn"
         if llm_error_count == 0:
             try:
-                asst_turn_id = self.memory.record_turn("assistant", full_combined_reply, session_id=self.current_episode_id or "default")
+                asst_turn_id = self.memory.record_turn("assistant", hal_reply, session_id=self.current_episode_id or "default")
             except sqlite3.OperationalError as e:
                 logger.warning(f"Failed to record assistant turn in SQLite: {e}")
 
-        # 5. Synthesize and speak response (using sentence streaming pipelining or ordered speech queue)
+            # Stage 3 & 4: Update bounded local_context summary (<=64 tokens) and record segregated instant_thought
+            try:
+                self.context_manager.synthesize_local_context(
+                    user_utterance=user_text,
+                    local_reply=hal_reply,
+                    active_topic=turn_context.active_topic,
+                    source_turn_id=user_turn_id,
+                )
+            except Exception as ce:
+                logger.debug(f"Failed to update local_context summary: {ce}")
+
+            # Stage 6: Submit parallel remote second-thought assessment concurrently with speech & listening
+            if not self.local_only and use_local_smollm3_primary:
+                try:
+                    self.second_thought.submit_turn(
+                        PendingTurnAssessment(
+                            turn_id=user_turn_id,
+                            turn_sequence=current_turn_seq,
+                            session_id=self.current_episode_id or "default",
+                            user_utterance=user_text,
+                            local_reply=hal_reply,
+                            needs_research=bool(turn_context.needs_research),
+                            task_id=current_task.task_id if current_task else None,
+                        )
+                    )
+                except Exception as ste:
+                    logger.debug(f"Failed to submit parallel second thought: {ste}")
+
+        # 5. Synthesize and speak response via streaming sentence TTS
         self.ui.set_state("RESPONDING")
 
         t_tts_start = time.perf_counter()
         tts_first_audio_ms = 0.0
         first_audio_recorded = False
 
-        if self.combine_mode:
-            # Route through OrderedSpeechQueue: buffers remote speech while local playback finishes, never overlaps
-            try:
-                await self.speech_queue.speak_substantive_remote(hal_reply)
-                if current_task:
-                    self.task_ledger.mark_delivery(current_task.task_id, TaskDeliveryStatus.DELIVERED)
-            except Exception as se:
-                logger.debug(f"Combined speech queue delivery error: {se}")
-        else:
-            self.audio_ctrl.notify_playback_started()
-            def _play_chunk(pcm_chunk: bytes):
-                nonlocal tts_first_audio_ms, first_audio_recorded
-                if not first_audio_recorded:
-                    tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
-                    first_audio_recorded = True
-                if not self._cancel_current and not self.is_sleeping:
-                    self.playback.play_pcm(pcm_chunk)
+        self.audio_ctrl.notify_playback_started()
+        def _play_chunk(pcm_chunk: bytes):
+            nonlocal tts_first_audio_ms, first_audio_recorded
+            if not first_audio_recorded:
+                tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
+                first_audio_recorded = True
+            if not self._cancel_current and not self.is_sleeping:
+                self.playback.play_pcm(pcm_chunk)
 
-            try:
-                if hasattr(self.tts, "speak_sentences"):
-                    await self.tts.speak_sentences(hal_reply, on_audio_chunk=_play_chunk)
-                else:
-                    loop = asyncio.get_running_loop()
-                    raw_pcm_22k = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, hal_reply)
-                    tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
-                    if not self._cancel_current and not self.is_sleeping:
-                        await loop.run_in_executor(None, self.playback.play_pcm, raw_pcm_22k)
-            finally:
-                self.audio_ctrl.notify_playback_stopped()
+        try:
+            if hasattr(self.tts, "speak_sentences"):
+                await self.tts.speak_sentences(hal_reply, on_audio_chunk=_play_chunk)
+            else:
+                loop = asyncio.get_running_loop()
+                raw_pcm_22k = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, hal_reply)
+                tts_first_audio_ms = (time.perf_counter() - t_tts_start) * 1000.0
+                if not self._cancel_current and not self.is_sleeping:
+                    await loop.run_in_executor(None, self.playback.play_pcm, raw_pcm_22k)
+            if current_task and not use_local_smollm3_primary:
+                self.task_ledger.mark_delivery(current_task.task_id, TaskDeliveryStatus.DELIVERED)
+        finally:
+            self.audio_ctrl.notify_playback_stopped()
 
         tts_total_ms = (time.perf_counter() - t_tts_start) * 1000.0
 

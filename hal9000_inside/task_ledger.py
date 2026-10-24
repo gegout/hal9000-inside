@@ -121,21 +121,25 @@ class TaskLedger:
         citations = []
         status = "success"
 
-        # Categorize failure modes concretely
+        # Categorize failure modes concretely (Stage 7 taxonomy)
         if error is not None:
             err_msg = str(error).lower()
-            if "429" in err_msg or "rate limit" in err_msg:
+            if "429" in err_msg or "rate limit" in err_msg or "quota" in err_msg:
                 status = "quota_error"
-            elif any(c in err_msg for c in ("403", "captcha", "blocked")):
-                status = "blocked"
+            elif any(c in err_msg for c in ("403", "captcha", "blocked", "forbidden")):
+                status = "blocked_provider"
+            elif any(c in err_msg for c in ("extract", "parse", "decode", "html")):
+                status = "extraction_failed"
+            elif any(c in err_msg for c in ("synthesi", "llm", "openrouter")):
+                status = "synthesis_failed"
             elif any(c in err_msg for c in ("timeout", "connection refused", "network")):
-                status = "network_error"
+                status = "blocked_provider"
             else:
-                status = "error"
-            summary = f"Error: {error}"
+                status = "extraction_failed"
+            summary = f"Error ({status}): {error}"
         else:
             if not out_str.strip() or "no results found" in out_str.lower() or out_str.strip() in ("[]", "{}"):
-                status = "empty_match"
+                status = "no_matches"
                 summary = "Query completed with zero matching records."
             else:
                 status = "success"
@@ -143,13 +147,13 @@ class TaskLedger:
                 # Extract any URLs or titles as citations
                 if isinstance(output, dict):
                     if "url" in output:
-                        citations.append(output["url"])
+                        citations.append(str(output["url"]))
                     if "title" in output:
-                        citations.append(output["title"])
+                        citations.append(str(output["title"]))
                 elif isinstance(output, list):
                     for item in output[:3]:
                         if isinstance(item, dict) and "url" in item:
-                            citations.append(item["url"])
+                            citations.append(str(item["url"]))
 
         evidence = TaskEvidence(
             tool_name=tool_name,
@@ -182,7 +186,7 @@ class TaskLedger:
                 t.execution_status = TaskExecutionStatus.SUCCEEDED
             elif has_success and has_failure:
                 t.execution_status = TaskExecutionStatus.PARTIAL
-            elif any(e.status == "empty_match" for e in t.evidence_records):
+            elif any(e.status in ("empty_match", "no_matches") for e in t.evidence_records):
                 t.execution_status = TaskExecutionStatus.SUCCEEDED  # Valid empty search
             else:
                 t.execution_status = TaskExecutionStatus.FAILED
@@ -192,6 +196,45 @@ class TaskLedger:
         if limitations:
             t.limitations = limitations
         t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def describe_truthful_status(self, task_id: Optional[str] = None) -> str:
+        """Return a strictly truthful, evidence-grounded status summary for 'Did you research it?' / 'Give me the answer'."""
+        t = self.get_task(task_id) if task_id else self.get_active_task()
+        if not t:
+            return "No research task has been started in this session."
+
+        statuses = [e.status for e in t.evidence_records]
+        citations: List[str] = []
+        for e in t.evidence_records:
+            for c in e.citations:
+                if c not in citations:
+                    citations.append(c)
+        cite_note = f" Sources: {', '.join(citations[:3])}." if citations else ""
+
+        if t.execution_status == TaskExecutionStatus.PLANNED:
+            return f"Research on '{t.topic}' is queued and has not executed yet."
+        if t.execution_status == TaskExecutionStatus.RUNNING:
+            return f"Research on '{t.topic}' is still in progress ({len(t.evidence_records)} tool step(s) recorded so far)."
+        if t.execution_status == TaskExecutionStatus.CANCELLED:
+            return f"Research on '{t.topic}' was cancelled before completion."
+        if t.execution_status == TaskExecutionStatus.FAILED:
+            failure_modes = ", ".join(sorted(set(s for s in statuses if s != "success"))) or "provider_error"
+            return (
+                f"Research on '{t.topic}' failed ({failure_modes}). "
+                f"{t.limitations or 'I could not verify external sources and will not guess.'}"
+            )
+        if t.execution_status == TaskExecutionStatus.PARTIAL:
+            return (
+                f"Research on '{t.topic}' completed with partial evidence (statuses: {', '.join(statuses)}). "
+                f"Findings: {t.synthesized_findings or 'Partial data retrieved.'}{cite_note}"
+            )
+        # SUCCEEDED
+        if statuses and all(s in ("no_matches", "empty_match") for s in statuses):
+            return f"Research on '{t.topic}' completed, but the queried sources returned no matching records."
+        return (
+            f"Research on '{t.topic}' succeeded. "
+            f"Findings: {t.synthesized_findings or 'Evidence verified.'}{cite_note}"
+        )
 
     def mark_delivery(self, task_id: str, status: TaskDeliveryStatus):
         t = self.get_task(task_id)

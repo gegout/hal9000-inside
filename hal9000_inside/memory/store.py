@@ -52,8 +52,21 @@ class MemoryStore:
         self.recency_weight = recency_weight
 
         self.embedder = embedder or MultilingualE5Embedder()
+        self._mutation_callbacks: List[Any] = []
         self._init_sqlite()
         self._init_qdrant()
+
+    def register_mutation_callback(self, callback: Any) -> None:
+        """Register a listener invoked as callback(action, mem_id, old_text, new_text)."""
+        if callback not in self._mutation_callbacks:
+            self._mutation_callbacks.append(callback)
+
+    def _notify_mutation(self, action: str, mem_id: str, old_text: Optional[str], new_text: Optional[str]) -> None:
+        for cb in list(self._mutation_callbacks):
+            try:
+                cb(action, mem_id, old_text, new_text)
+            except Exception as exc:
+                logger.debug("Memory mutation callback failed: %s", exc)
 
     @contextlib.contextmanager
     def _connect_sqlite(self) -> Generator[sqlite3.Connection, None, None]:
@@ -153,6 +166,31 @@ class MemoryStore:
                                (CURRENT_SCHEMA_VERSION, datetime.datetime.now(datetime.timezone.utc).isoformat()))
             else:
                 self._migrate_sqlite_v1_to_v2(cursor)
+
+            # Segregated internal thought records (Stage 3: instant_thought & second_thought)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS internal_assessments (
+                    id TEXT PRIMARY KEY,
+                    turn_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    decision TEXT,
+                    model_id TEXT,
+                    payload_json TEXT NOT NULL
+                )
+            """)
+
+            # Bounded context summary snapshots (Stage 4: remote_context & local_context <= 64 tokens)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS context_snapshots (
+                    kind TEXT PRIMARY KEY,
+                    summary_text TEXT NOT NULL,
+                    token_count INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    source_turn_id TEXT
+                )
+            """)
 
             conn.commit()
 
@@ -459,15 +497,17 @@ class MemoryStore:
 
         # Retrieve existing metadata
         existing_meta = {}
+        old_text: Optional[str] = None
         with self._connect_sqlite() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT category, created_at, provenance, model_id, confidence, salience,
-                       access_count, episode_id, source_urls
+                       access_count, episode_id, source_urls, text
                 FROM memories WHERE id = ?
             """, (mem_id,))
             row = cursor.fetchone()
             if row:
+                old_text = row[9]
                 existing_meta = {
                     "category": row[0] or "fact",
                     "created_at": row[1] or ts,
@@ -505,17 +545,25 @@ class MemoryStore:
             collection_name=COLLECTION_NAME,
             points=[PointStruct(id=mem_id, vector=vec, payload=payload)],
         )
+        self._notify_mutation("correct", mem_id, old_text, new_text)
         return True
 
     def forget(self, mem_id: str) -> bool:
         """Completely purge a memory from Qdrant and SQLite."""
+        old_text: Optional[str] = None
+        with self._connect_sqlite() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT text FROM memories WHERE id = ?", (mem_id,))
+            row = cursor.fetchone()
+            if row:
+                old_text = row[0]
+            conn.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
+            conn.commit()
         self.qdrant.delete(
             collection_name=COLLECTION_NAME,
             points_selector=[mem_id],
         )
-        with self._connect_sqlite() as conn:
-            conn.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
-            conn.commit()
+        self._notify_mutation("forget", mem_id, old_text, None)
         return True
 
     def clear(self):
@@ -530,7 +578,146 @@ class MemoryStore:
             conn.execute("DELETE FROM turns")
             conn.execute("DELETE FROM episodes")
             conn.execute("DELETE FROM turn_telemetry")
+            conn.execute("DELETE FROM internal_assessments")
+            conn.execute("DELETE FROM context_snapshots")
             conn.commit()
+        self._notify_mutation("clear", "*", None, None)
+
+    def record_internal_assessment(
+        self,
+        turn_id: str,
+        kind: str,
+        payload: Dict[str, Any],
+        session_id: str = "default",
+        decision: Optional[str] = None,
+        model_id: Optional[str] = None,
+    ) -> str:
+        """Store a segregated internal assessment ('instant_thought' or 'second_thought').
+
+        Never written into the user-visible 'turns' table or Qdrant semantic memories.
+        """
+        if kind not in ("instant_thought", "second_thought"):
+            raise ValueError(f"Invalid internal assessment kind: {kind}")
+        assessment_id = str(uuid.uuid4())
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                """
+                INSERT INTO internal_assessments (
+                    id, turn_id, session_id, timestamp, kind, decision, model_id, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    assessment_id,
+                    turn_id,
+                    session_id,
+                    ts,
+                    kind,
+                    decision,
+                    model_id,
+                    json.dumps(payload, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+        return assessment_id
+
+    def get_internal_assessments(
+        self,
+        kind: Optional[str] = None,
+        turn_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Query segregated internal assessments without polluting dialogue history."""
+        clauses = []
+        params: List[Any] = []
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if turn_id:
+            clauses.append("turn_id = ?")
+            params.append(turn_id)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._connect_sqlite() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT id, turn_id, session_id, timestamp, kind, decision, model_id, payload_json
+                FROM internal_assessments
+                {where_sql}
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            )
+            rows = cursor.fetchall()
+            out = []
+            for r in rows:
+                try:
+                    parsed = json.loads(r[7])
+                except Exception:
+                    parsed = {}
+                out.append(
+                    {
+                        "id": r[0],
+                        "turn_id": r[1],
+                        "session_id": r[2],
+                        "timestamp": r[3],
+                        "kind": r[4],
+                        "decision": r[5],
+                        "model_id": r[6],
+                        "payload": parsed,
+                    }
+                )
+            return list(reversed(out))
+
+    def save_context_snapshot(
+        self,
+        kind: str,
+        summary_text: str,
+        token_count: int,
+        source_turn_id: Optional[str] = None,
+    ) -> None:
+        """Persist a bounded context summary ('remote_context' or 'local_context')."""
+        if kind not in ("remote_context", "local_context"):
+            raise ValueError(f"Invalid context snapshot kind: {kind}")
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO context_snapshots (
+                    kind, summary_text, token_count, updated_at, source_turn_id
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (kind, summary_text, int(token_count), ts, source_turn_id),
+            )
+            conn.commit()
+
+    def get_context_snapshot(self, kind: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a persisted context summary snapshot."""
+        with self._connect_sqlite() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT kind, summary_text, token_count, updated_at, source_turn_id
+                FROM context_snapshots WHERE kind = ?
+                """,
+                (kind,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "kind": row[0],
+                "summary_text": row[1],
+                "token_count": int(row[2]),
+                "updated_at": row[3],
+                "source_turn_id": row[4],
+            }
 
     def inspect_all(self) -> List[Dict[str, Any]]:
         """List all active memories with v2 fields."""

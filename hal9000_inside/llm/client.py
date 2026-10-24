@@ -8,6 +8,8 @@ import re
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 
+from hal9000_inside.speech_norm import strip_reasoning_delimiters
+
 logger = logging.getLogger(__name__)
 
 class RemoteUnreachableError(Exception):
@@ -233,6 +235,10 @@ class LLMClient:
             return True
         return bool(self.api_key and (self.api_key.startswith("sk-") or len(self.api_key) > 10))
 
+    async def generate(self, *args: Any, **kwargs: Any) -> Any:
+        """Alias for generate_response."""
+        return await self.generate_response(*args, **kwargs)
+
     async def generate_response(
         self,
         messages: List[Dict[str, Any]],
@@ -279,9 +285,10 @@ class LLMClient:
         if reasoning is not None:
             payload["reasoning"] = reasoning
         elif self.is_local:
-            # Disable extended thinking (<think>...</think> / reasoning_content) on local llama-server / smollm3 / qwen3
+            # Disable extended thinking (<think>...</think> / reasoning_content) on local SmolLM3 llama-server
             # so token budget is spent on direct spoken output rather than reasoning_content
             payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["reasoning_format"] = "deepseek"
         else:
             # Default to turning off extended thinking tokens so max_tokens budget is entirely dedicated to generation
             payload["reasoning"] = {"effort": "none"}
@@ -322,31 +329,18 @@ class LLMClient:
                         raise RuntimeError(f"{prefix} request failed (HTTP {resp.status_code}): {err_text}")
                     data = resp.json()
                     msg = data["choices"][0]["message"]
-                    if isinstance(msg, dict) and msg.get("content"):
-                        cleaned_content = re.sub(r"<think>.*?</think>", "", str(msg["content"]), flags=re.DOTALL).strip()
-                        msg["content"] = cleaned_content
+                    if isinstance(msg, dict):
+                        if msg.get("reasoning_content"):
+                            logger.warning("Stripped unexpected reasoning_content field from LLM response")
+                            msg.pop("reasoning_content", None)
+                        if msg.get("content"):
+                            cleaned_content, _ = strip_reasoning_delimiters(str(msg["content"]))
+                            msg["content"] = cleaned_content.strip()
                     if return_dict or tools:
                         return msg
                     return (msg.get("content") or "").strip()
                 except (httpx.ConnectError, httpx.TimeoutException) as e:
                     prefix = "Local LLM" if self.is_local else "OpenRouter"
-                    # If local endpoint failed to connect on attempt 1 and no custom transport is used,
-                    # check if an alternate local LLM port (e.g. smollm3 on 8366 vs smollm2 on 8344) is active
-                    if self.is_local and self.transport is None and attempt == 1:
-                        try:
-                            from hal9000_inside.smollm2 import discover_local_llm_endpoint
-                            disc_ep, disc_model, ok = await discover_local_llm_endpoint(
-                                preferred_endpoint=self.base_url,
-                                preferred_model=str(payload.get("model") or self.model),
-                            )
-                            if ok and disc_ep != self.base_url:
-                                logger.info(f"Auto-discovered active local LLM at {disc_ep} (model: {disc_model}), switching from {self.base_url}.")
-                                self.base_url = disc_ep
-                                self.model = disc_model
-                                payload["model"] = disc_model
-                                continue
-                        except Exception:
-                            pass
                     if attempt == self.max_retries:
                         if self.is_local:
                             raise LocalModelExecutionError(f"Network error communicating with {prefix} ({self.base_url}): {e}", cause=e)
@@ -390,6 +384,9 @@ class LLMClient:
         }
         if reasoning is not None:
             payload["reasoning"] = reasoning
+        elif self.is_local:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["reasoning_format"] = "deepseek"
         if provider is not None:
             payload["provider"] = provider
 

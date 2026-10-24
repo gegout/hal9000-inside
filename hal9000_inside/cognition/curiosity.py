@@ -34,6 +34,23 @@ class CuriosityEngine:
         self.max_pending = max_pending
         self.question_queue: List[str] = []
         self.completed_questions: List[str] = []
+        if hasattr(self.memory, "register_mutation_callback"):
+            self.memory.register_mutation_callback(self._on_memory_mutation)
+
+    def _on_memory_mutation(
+        self,
+        action: str,
+        mem_id: str,
+        old_text: Optional[str],
+        new_text: Optional[str],
+    ) -> None:
+        if action == "clear":
+            self.question_queue.clear()
+            self.completed_questions.clear()
+            return
+        if old_text and old_text.strip():
+            needle = old_text.strip().lower()
+            self.question_queue = [q for q in self.question_queue if needle not in q.lower()]
 
     def enqueue_questions(self, questions: List[str]):
         """Add newly discovered open questions to the curiosity queue."""

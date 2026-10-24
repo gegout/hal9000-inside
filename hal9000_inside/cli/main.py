@@ -114,16 +114,26 @@ def cmd_doctor(args):
     else:
         print("  [INFO] Intel GPU: None detected")
 
-    # 7. SmolLM2 Local Service
-    from hal9000_inside.smollm2 import check_smollm2_snap_installed, sync_verify_smollm2_endpoint, DEFAULT_SMOLLM2_ENDPOINT
-    snap_ok = check_smollm2_snap_installed()
-    ep_ok, ep_err = sync_verify_smollm2_endpoint()
-    if snap_ok and ep_ok:
-        print("  [PASS] SmolLM2 local model service active: http://127.0.0.1:8344/v1")
-    elif snap_ok and not ep_ok:
-        print(f"  [WARN] SmolLM2 snap is installed but endpoint is not responding ({ep_err}).")
+    # 7. Bundled SmolLM3 Local Inference Runtime & Model
+    from hal9000_inside.llm.local_server import (
+        verify_model_file,
+        discover_engine,
+        resolve_smollm3_model_path,
+    )
+    smollm3_path = resolve_smollm3_model_path(cfg_files.get("smollm3_model_path"))
+    mod_ok, mod_msg = verify_model_file(smollm3_path, check_sha256=False)
+    if mod_ok:
+        print(f"  [PASS] Bundled SmolLM3 model verified: {mod_msg}")
     else:
-        print("  [INFO] SmolLM2 snap not installed. (Run: sudo snap install smollm2)")
+        print(f"  [FAIL] Bundled SmolLM3 model check failed: {mod_msg}")
+        issues += 1
+
+    eng_res = discover_engine("auto")
+    if eng_res.available:
+        print(f"  [PASS] Bundled llama-server engine '{eng_res.resolved_engine}' ready: {eng_res.binary_path}")
+    else:
+        print(f"  [FAIL] Bundled llama-server engine unavailable: {eng_res.reason}")
+        issues += 1
 
     # 8. Storage & Memory Paths
     storage_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
@@ -260,18 +270,16 @@ def cmd_run(args):
 
     combine_mode = bool(getattr(args, "combine", False) or cfg.get("cli", {}).get("combine", False))
 
-    if combine_mode:
-        from hal9000_inside.smollm2 import (
-            check_smollm2_snap_installed,
-            sync_discover_local_llm_endpoint,
-            get_smollm2_install_instruction,
+    if getattr(args, "combine", False):
+        print(
+            "[MIGRATION NOTE] '--combine' is now the default SmolLM3 + parallel remote second-thought architecture "
+            "and no longer requires the external smollm2 snap."
         )
-        disc_ep, disc_mod, ready = sync_discover_local_llm_endpoint()
-        if not ready:
-            if not check_smollm2_snap_installed():
-                print("\n" + get_smollm2_install_instruction() + "\n")
-            print(f"[NOTE] Local model endpoint is not responding at {disc_ep}.")
-            print("HAL will operate using remote model until local model service is available.")
+    if args.model and "smollm2" in str(args.model).lower():
+        print(
+            f"[MIGRATION NOTE] Local model '{args.model}' is deprecated; migrating automatically to bundled 'smollm3-3b'."
+        )
+        args.model = None
 
     assistant = Hal9000Assistant(
         capture_device=args.device,
@@ -288,6 +296,7 @@ def cmd_run(args):
         legacy_vad=getattr(args, "legacy_vad", False),
         combine_mode=combine_mode,
         system_prompt_path=getattr(args, "system_prompt", None),
+        local_engine=getattr(args, "local_engine", None),
         config=cfg,
     )
     try:
@@ -373,28 +382,27 @@ def cmd_runlocal(args):
 
     explicit_endpoint = getattr(args, "endpoint", None) or cfg_runlocal.get("endpoint")
     explicit_model = getattr(args, "model", None) or cfg_runlocal.get("model")
+    if explicit_model and "smollm2" in str(explicit_model).lower():
+        print(
+            f"[MIGRATION NOTE] Local model '{explicit_model}' is deprecated; migrating automatically to '{DEFAULT_LOCAL_MODEL}'."
+        )
+        explicit_model = DEFAULT_LOCAL_MODEL
+    if explicit_endpoint and (":8344" in str(explicit_endpoint) or ":8366" in str(explicit_endpoint)) and not getattr(args, "endpoint", None):
+        print(
+            f"[MIGRATION NOTE] Config local endpoint '{explicit_endpoint}' (legacy smollm2/gemma4 snap port) migrated to '{DEFAULT_LOCAL_ENDPOINT}'."
+        )
+        explicit_endpoint = None
+
     endpoint = explicit_endpoint or cfg_llm.get("local_base_url", DEFAULT_LOCAL_ENDPOINT)
     model = explicit_model or cfg_llm.get("local_model", DEFAULT_LOCAL_MODEL)
     system_prompt_path = getattr(args, "system_prompt", None)
-
-    from hal9000_inside.smollm2 import sync_discover_local_llm_endpoint
-    disc_ep, disc_mod, disc_ok = sync_discover_local_llm_endpoint(
-        preferred_endpoint=endpoint,
-        preferred_model=model,
-        timeout_seconds=1.2,
-        allow_fallback_ports=not bool(explicit_endpoint),
-    )
-    if disc_ok:
-        endpoint = disc_ep
-        if not explicit_model:
-            model = disc_mod
 
     try:
         assistant = Hal9000Assistant(
             capture_device=getattr(args, "device", None),
             playback_device=cfg.get("cli", {}).get("playback_device") or None,
             model_override=model,
-            endpoint_override=endpoint,
+            endpoint_override=explicit_endpoint,
             auto_mode=auto_mode,
             use_nvidia=use_nvidia,
             use_intel=use_intel,
@@ -405,6 +413,7 @@ def cmd_runlocal(args):
             combine_mode=False,
             local_only=True,
             system_prompt_path=system_prompt_path,
+            local_engine=getattr(args, "local_engine", None),
             config=cfg,
         )
     except FileNotFoundError as e:
@@ -544,11 +553,12 @@ def main():
 
     # run
     run_parser = subparsers.add_parser("run", help="Start voice assistant interactive loop")
-    run_parser.add_argument("--combine", action="store_true", help="Enable combined local (SmolLM2) and remote concurrent inference")
+    run_parser.add_argument("--combine", action="store_true", help="(Deprecated/Default) Bundled SmolLM3 local answers + parallel remote second thought")
+    run_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
     run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     run_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
-    run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. meta-llama/llama-3.3-70b-instruct or smollm2-135m)")
-    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://127.0.0.1:8344/v1)")
+    run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. google/gemini-2.5-flash-lite)")
+    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://127.0.0.1:8089/v1)")
     run_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000")
     run_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     run_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
@@ -567,8 +577,9 @@ def main():
 
     # runlocal
     runlocal_parser = subparsers.add_parser("runlocal", help="Start voice assistant using only a local model")
-    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8344/v1)")
-    runlocal_parser.add_argument("--model", help="Local model ID (default: smollm2-135m)")
+    runlocal_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
+    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8089/v1)")
+    runlocal_parser.add_argument("--model", help="Local model ID (default: smollm3-3b)")
     runlocal_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000 (default: models/hal9000/system_prompt.md)")
     runlocal_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     runlocal_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")

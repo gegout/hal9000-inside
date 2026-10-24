@@ -1,14 +1,61 @@
 """Text and spoken word normalization, validation, and sanitization utilities for HAL 9000 Inside."""
 
+import logging
 import re
 import unicodedata
 from typing import List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 # Regex to match spoken words: alphanumeric sequences, including hyphenated words and contractions
 WORD_RE = re.compile(r"[a-zA-Z0-9]+(?:'[a-zA-Z0-9]+)?")
 
 # Sentence splitting regex
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+# Reasoning delimiter regexes (only strip XML-style <think>...</think> or <reasoning>...</reasoning> tags,
+# never normal user/assistant discussion about the English word "thinking")
+THINK_BLOCK_RE = re.compile(r"<(?:think|reasoning)\b[^>]*>[\s\S]*?</(?:think|reasoning)>", re.IGNORECASE)
+UNCLOSED_THINK_RE = re.compile(r"<(?:think|reasoning)\b[^>]*>[\s\S]*$", re.IGNORECASE)
+STRAY_THINK_TAG_RE = re.compile(r"</?(?:think|reasoning)\b[^>]*>", re.IGNORECASE)
+CONTEXT_TAG_BLOCK_RE = re.compile(r"<(?:remote_context|local_context)\b[^>]*>[\s\S]*?</(?:remote_context|local_context)>", re.IGNORECASE)
+
+
+def strip_reasoning_delimiters(text: str) -> Tuple[str, Optional[str]]:
+    """Strip unexpected <think>...</think> or <reasoning>...</reasoning> blocks from model output.
+
+    Returns (cleaned_text, extracted_reasoning_or_None).
+    Does NOT strip ordinary discussion about thinking (e.g. 'I was thinking about wingfoiling').
+    """
+    if not text:
+        return "", None
+
+    extracted: List[str] = []
+    for match in THINK_BLOCK_RE.finditer(text):
+        inner = re.sub(r"^</?(?:think|reasoning)\b[^>]*>", "", match.group(0), flags=re.IGNORECASE).strip()
+        if inner:
+            extracted.append(inner)
+
+    cleaned = THINK_BLOCK_RE.sub("", text)
+    if UNCLOSED_THINK_RE.search(cleaned):
+        unclosed = UNCLOSED_THINK_RE.search(cleaned)
+        if unclosed:
+            extracted.append(unclosed.group(0))
+        cleaned = UNCLOSED_THINK_RE.sub("", cleaned)
+
+    if STRAY_THINK_TAG_RE.search(cleaned):
+        extracted.append("<stray_think_tag>")
+        cleaned = STRAY_THINK_TAG_RE.sub("", cleaned)
+
+    # Also strip any accidentally echoed <remote_context>, <local_context>, or /no_think tags
+    cleaned = CONTEXT_TAG_BLOCK_RE.sub("", cleaned)
+    cleaned = re.sub(r"(?:^|\s)/no_think(?:\s|$)", " ", cleaned, flags=re.IGNORECASE).strip()
+
+    if extracted:
+        logger.warning("Stripped unexpected reasoning delimiters from model output (%d block(s))", len(extracted))
+        return cleaned.lstrip(), "\n".join(extracted)
+
+    return cleaned.lstrip(), None
 
 # Instruction leakage patterns
 LEAKED_INSTRUCTION_PATTERNS = [
@@ -33,6 +80,11 @@ LEAKED_INSTRUCTION_PATTERNS = [
     r"local reflex",
     r"remote model",
     r"routing",
+    r"remote_context",
+    r"local_context",
+    r"second_thought",
+    r"instant_thought",
+    r"/no_think",
 ]
 
 # Invented identity patterns
@@ -64,6 +116,9 @@ def normalize_spoken_text(text: str) -> str:
 
     # Normalize unicode (NFKC)
     text = unicodedata.normalize("NFKC", text)
+
+    # Strip any unexpected <think>...</think> or <remote_context>/<local_context> blocks first
+    text, _ = strip_reasoning_delimiters(text)
 
     # Strip code blocks
     text = re.sub(r"```[\s\S]*?```", "", text)
@@ -240,3 +295,127 @@ def reconcile_continuation(opening: str, continuation: str) -> str:
         cont_norm = cont_norm[0].upper() + cont_norm[1:]
 
     return cont_norm
+
+
+def finalize_complete_sentences(
+    text: str,
+    max_sentences: int = 3,
+    max_words: int = 75,
+) -> str:
+    """Format a substantive SmolLM3 local answer so it contains 1-3 complete sentences
+    and never ends with a cut-off mid-sentence fragment.
+    """
+    cleaned = normalize_spoken_text(text)
+    if not cleaned:
+        return ""
+
+    sentences = [s.strip() for s in SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]
+    if not sentences:
+        return ""
+
+    kept: List[str] = []
+    word_count = 0
+    for idx, sent in enumerate(sentences):
+        if len(kept) >= max_sentences:
+            break
+        # Drop trailing incomplete fragment if max_tokens cut it off without terminal punctuation
+        if idx == len(sentences) - 1 and len(sentences) > 1 and sent[-1] not in ".!?":
+            break
+        s_words = count_spoken_words(sent)
+        if kept and word_count + s_words > max_words:
+            break
+        if sent[-1] not in ".!?":
+            sent = sent.rstrip(",;:- ") + "."
+        kept.append(sent)
+        word_count += s_words
+
+    if not kept:
+        first = sentences[0].rstrip(",;:- ")
+        if first and first[-1] not in ".!?":
+            first += "."
+        return first
+
+    return " ".join(kept)
+
+
+SOLITARY_FILLER_PHRASES = {
+    "affirmative",
+    "affirmative.",
+    "yes",
+    "yes.",
+    "no",
+    "no.",
+    "understood",
+    "understood.",
+    "one moment",
+    "one moment.",
+    "certainly",
+    "certainly.",
+    "acknowledged",
+    "acknowledged.",
+    "roger",
+    "roger.",
+}
+
+
+def _requires_explanatory_answer(user_utterance: Optional[str]) -> bool:
+    if not user_utterance:
+        return False
+    low = user_utterance.lower().strip()
+    if "?" in low and any(
+        w in low
+        for w in (
+            "why",
+            "how",
+            "what",
+            "which",
+            "explain",
+            "compare",
+            "describe",
+            "precautions",
+            "difference",
+            " and ",
+        )
+    ):
+        return True
+    return any(
+        low.startswith(p)
+        for p in ("explain ", "compare ", "describe ", "why ", "how ", "what ")
+    )
+
+
+def validate_substantive_local_answer(
+    text: str,
+    max_sentences: int = 3,
+    max_words: int = 75,
+    fallback: Optional[str] = None,
+    user_utterance: Optional[str] = None,
+) -> Optional[str]:
+    """Validate a substantive SmolLM3 local answer (separate from the <=20-word acknowledgement rule).
+
+    - Strips any unexpected <think> tags or prompt scaffolding.
+    - Rejects instruction leakage, invented identity, verbatim input echoing, or solitary filler on explanatory/compound questions.
+    - Ensures 1 to `max_sentences` complete sentences without mid-sentence truncation.
+    """
+    cleaned, _ = strip_reasoning_delimiters(text)
+    cleaned = normalize_spoken_text(cleaned)
+    if not cleaned:
+        return fallback
+
+    if detect_instruction_leakage(cleaned):
+        return fallback
+
+    if detect_invented_identity(cleaned):
+        return fallback
+
+    if detect_input_echoing(cleaned, user_utterance):
+        return fallback
+
+    if _requires_explanatory_answer(user_utterance):
+        norm_lower = cleaned.lower().strip()
+        if norm_lower in SOLITARY_FILLER_PHRASES or count_spoken_words(cleaned) <= 2:
+            return fallback
+
+    finalized = finalize_complete_sentences(cleaned, max_sentences=max_sentences, max_words=max_words)
+    return finalized if finalized else fallback
+
