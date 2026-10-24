@@ -68,9 +68,14 @@ from hal9000_inside.llm.intent import classify_turn_intent
 from hal9000_inside.llm.turn_context import build_turn_context, TurnContext
 from hal9000_inside.speech_norm import (
     count_spoken_words,
+    detect_instruction_leakage,
+    detect_invented_identity,
+    finalize_complete_sentences,
+    normalize_spoken_text,
+    reconcile_continuation,
+    strip_reasoning_delimiters,
     validate_local_response,
     validate_substantive_local_answer,
-    reconcile_continuation,
 )
 from hal9000_inside.task_ledger import TaskLedger, TaskExecutionStatus, TaskDeliveryStatus
 from hal9000_inside.tts.speech_queue import OrderedSpeechQueue
@@ -420,10 +425,12 @@ class Hal9000Assistant:
         self.ui.show_progress(1, total_steps, f"Configuring compute acceleration & local SmolLM3 ({self.local_engine})...")
         if self.local_server is not None:
             try:
-                status = await self.local_server.start()
+                t0 = time.perf_counter()
+                status = await asyncio.to_thread(self.local_server.start)
+                startup_ms = (time.perf_counter() - t0) * 1000.0
                 logger.info(
-                    f"Managed local SmolLM3 server ready on {status.endpoint} "
-                    f"(engine={status.resolved_engine}, pid={status.pid}, startup={status.startup_ms:.0f}ms)"
+                    f"Managed local SmolLM3 server ready on {status.get('base_url')} "
+                    f"(engine={status.get('active_engine')}, pid={status.get('pid')}, startup={startup_ms:.0f}ms)"
                 )
             except Exception as lse:
                 self.ui.show_warning(f"Managed local SmolLM3 server startup warning: {lse}")
@@ -695,7 +702,7 @@ class Hal9000Assistant:
                 pass
             try:
                 if getattr(self, "local_server", None) is not None:
-                    await self.local_server.stop()
+                    await asyncio.to_thread(self.local_server.stop)
             except Exception:
                 pass
             try:
@@ -921,6 +928,57 @@ class Hal9000Assistant:
             log_dialogue_turn(speaker="HAL 9000", text=msg, route=route_name, model=self.router.model, status="diagnostics_reported")
             return
 
+        # 2c. Immediate deterministic user correction / forgetting handling on stored memories
+        # so subsequent queries or next turns immediately reflect user corrections or deletions.
+        if hasattr(self.memory, "inspect_all"):
+            forget_match = re.search(
+                r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+)?(?:old\s+|previous\s+)?(?:note|memory|decision|record|preference)?\s*(?:about|regarding|concerning|on|that)?\s+([a-zA-Z0-9_\-\.\s]{3,40})",
+                user_text,
+                flags=re.IGNORECASE,
+            )
+            if forget_match:
+                target_kw = forget_match.group(1).strip().rstrip(".!?").lower()
+                stop_words = {"completely", "entirely", "now", "please", "from memory"}
+                for sw in stop_words:
+                    if target_kw.endswith(" " + sw):
+                        target_kw = target_kw[: -(len(sw) + 1)].strip()
+                if len(target_kw) >= 3:
+                    for mem in list(self.memory.inspect_all()):
+                        if target_kw in (mem.get("text") or "").lower():
+                            try:
+                                self.memory.forget(mem["id"])
+                            except Exception as fe:
+                                logger.debug(f"Immediate forget failed: {fe}")
+
+            switch_match = re.search(
+                r"(?:switched|changed|moved)\s+from\s+([a-zA-Z0-9_\-\.\s]{2,30}?)\s+to\s+([a-zA-Z0-9_\-\.\s]{2,30})",
+                user_text,
+                flags=re.IGNORECASE,
+            )
+            if switch_match:
+                old_term = switch_match.group(1).strip().rstrip(".!?")
+                new_term = switch_match.group(2).strip().rstrip(".!?")
+                corrected_any = False
+                for mem in list(self.memory.inspect_all()):
+                    m_txt = mem.get("text") or ""
+                    if old_term.lower() in m_txt.lower():
+                        updated_txt = re.sub(re.escape(old_term), new_term, m_txt, flags=re.IGNORECASE)
+                        try:
+                            self.memory.correct(mem["id"], updated_txt)
+                            corrected_any = True
+                        except Exception as ce:
+                            logger.debug(f"Immediate correction failed: {ce}")
+                if not corrected_any and hasattr(self.memory, "remember"):
+                    try:
+                        self.memory.remember(
+                            text=f"User switched from {old_term} to {new_term}.",
+                            category="decision",
+                            source_turn_id=user_turn_id,
+                            provenance="user",
+                        )
+                    except Exception:
+                        pass
+
         # 3. Retrieve relevant conversational memory context and build shared turn context
         t_ret_start = time.perf_counter()
         memories = self.memory.search(user_text, limit=4)
@@ -1085,10 +1143,15 @@ class Hal9000Assistant:
                 if self.task_ledger.get_active_task() is not None
                 else None
             )
+            custom_persona = (
+                self.system_prompt
+                if (self.system_prompt and self.system_prompt != HAL9000_SYSTEM_PROMPT)
+                else None
+            )
             messages = build_local_smollm3_messages(
                 remote_context=self.context_manager.remote_context,
                 local_context=self.context_manager.local_context,
-                persona=self.system_prompt,
+                persona=custom_persona,
                 memories=memories,
                 recent_turns=recent_turns[:-1],
                 user_question=user_text,
@@ -1167,7 +1230,7 @@ class Hal9000Assistant:
 
         try:
             if use_local_smollm3_primary:
-                gen_max_tokens = 48 if self.local_only else 96
+                gen_max_tokens = 48 if self.local_only else 72
                 gen_temp = 0.2
                 gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
                 local_target = getattr(self.router, "local_client", None) or self.router
@@ -1407,7 +1470,7 @@ class Hal9000Assistant:
                         resp_msg["content"] = None
 
             # Determine final textual response
-            if current_task:
+            if current_task and not use_local_smollm3_primary:
                 self.task_ledger.complete_task(current_task.task_id, findings=hal_reply if hal_reply else None)
 
             if isinstance(resp_msg, dict):
@@ -1464,7 +1527,11 @@ class Hal9000Assistant:
                     hal_reply = validated_local
                 else:
                     stripped_reply, _ = strip_reasoning_delimiters(hal_reply)
-                    hal_reply = finalize_complete_sentences(stripped_reply, max_words=64)
+                    cleaned_fallback = normalize_spoken_text(stripped_reply)
+                    if detect_instruction_leakage(cleaned_fallback) or detect_invented_identity(cleaned_fallback):
+                        hal_reply = "I am the HAL 9000 onboard computer system, so my analysis is grounded in recorded telemetry and databanks rather than physical experience."
+                    else:
+                        hal_reply = finalize_complete_sentences(cleaned_fallback, max_words=64)
 
             # Ensure that in nominal mood, HAL NEVER addresses the user as Dave
             if current_mood == "nominal":
@@ -1710,8 +1777,9 @@ class Hal9000Assistant:
         if hasattr(self.router, "record_turn_completed"):
             self.router.record_turn_completed(used_route)
 
-        # Enqueue background turn digest and cognitive jobs
-        self._enqueue_post_turn_cognition(user_text, hal_reply)
+        # Enqueue background turn digest and cognitive jobs when not using SecondThoughtController
+        if not use_local_smollm3_primary:
+            self._enqueue_post_turn_cognition(user_text, hal_reply)
 
     def _enqueue_post_turn_cognition(self, user_text: str, hal_reply: str):
         """Enqueue non-blocking turn digest and autonomous cognitive routines."""

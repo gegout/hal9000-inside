@@ -1,17 +1,19 @@
 name: hal9000-inside
 base: core24
-version: '0.4.10'
+version: '0.5.0'
 summary: HAL 9000 voice assistant for Ubuntu
 description: |
-  HAL 9000 Inside is a complete Ubuntu voice assistant running local STT
-  (Myna Parakeet TDT 0.6B), conversational memory (local Qdrant and E5 embeddings),
-  OpenRouter LLM reasoning, and native HAL 9000 Piper TTS playback.
+  HAL 9000 Inside is a complete Ubuntu voice assistant running bundled local
+  SmolLM3-3B (llama-server in non-reasoning mode across intel-cpu, intel-gpu,
+  and nvidia-gpu), parallel OpenRouter second-thought reflection, local STT
+  (Myna Parakeet TDT 0.6B), conversational memory (SQLite + local Qdrant + E5),
+  and native HAL 9000 Piper TTS playback.
 grade: stable
 confinement: strict
 
 apps:
   hal9000-inside:
-    command: bin/hal9000-inside
+    command: bin/hal9000-inside-wrapper
     plugs:
       - audio-playback
       - audio-record
@@ -19,6 +21,7 @@ apps:
       - network-bind
       - home
       - personal-files
+      - opengl
     environment:
       PYTHONPATH: $SNAP/lib/python3.12/site-packages:$SNAP/usr/lib/python3/dist-packages
       SNAP_USER_COMMON: $SNAP_USER_COMMON
@@ -36,6 +39,8 @@ parts:
     stage-packages:
       - alsa-utils
       - libasound2
+      - libvulkan1
+      - libgomp1
     python-packages:
       - piper-tts
       - onnxruntime
@@ -54,3 +59,9 @@ parts:
     source: models/
     organize:
       hal9000: models/hal9000
+      smollm3-3b: models/smollm3-3b
+  runtimes:
+    plugin: dump
+    source: snap_root/runtimes/
+    organize:
+      '*': runtimes/

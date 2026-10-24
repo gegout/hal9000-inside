@@ -8,6 +8,8 @@ import re
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 
+from hal9000_inside.speech_norm import strip_reasoning_delimiters
+
 logger = logging.getLogger(__name__)
 
 class RemoteUnreachableError(Exception):
@@ -233,6 +235,10 @@ class LLMClient:
             return True
         return bool(self.api_key and (self.api_key.startswith("sk-") or len(self.api_key) > 10))
 
+    async def generate(self, *args: Any, **kwargs: Any) -> Any:
+        """Alias for generate_response."""
+        return await self.generate_response(*args, **kwargs)
+
     async def generate_response(
         self,
         messages: List[Dict[str, Any]],
@@ -278,7 +284,12 @@ class LLMClient:
                 payload["tool_choice"] = tool_choice
         if reasoning is not None:
             payload["reasoning"] = reasoning
-        elif not self.is_local:
+        elif self.is_local:
+            # Disable extended thinking (<think>...</think> / reasoning_content) on local SmolLM3 llama-server
+            # so token budget is spent on direct spoken output rather than reasoning_content
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["reasoning_format"] = "deepseek"
+        else:
             # Default to turning off extended thinking tokens so max_tokens budget is entirely dedicated to generation
             payload["reasoning"] = {"effort": "none"}
         if provider is not None:
@@ -302,6 +313,8 @@ class LLMClient:
                         continue
                     if resp.status_code >= 500:
                         if attempt == self.max_retries:
+                            if self.is_local:
+                                raise LocalModelExecutionError(f"{prefix} Server error: HTTP {resp.status_code}", status_code=resp.status_code)
                             raise RemoteUnreachableError(f"{prefix} Server error: HTTP {resp.status_code}", status_code=resp.status_code)
                         await asyncio.sleep(0.5 * attempt)
                         continue
@@ -316,16 +329,27 @@ class LLMClient:
                         raise RuntimeError(f"{prefix} request failed (HTTP {resp.status_code}): {err_text}")
                     data = resp.json()
                     msg = data["choices"][0]["message"]
+                    if isinstance(msg, dict):
+                        if msg.get("reasoning_content"):
+                            logger.warning("Stripped unexpected reasoning_content field from LLM response")
+                            msg.pop("reasoning_content", None)
+                        if msg.get("content"):
+                            cleaned_content, _ = strip_reasoning_delimiters(str(msg["content"]))
+                            msg["content"] = cleaned_content.strip()
                     if return_dict or tools:
                         return msg
                     return (msg.get("content") or "").strip()
                 except (httpx.ConnectError, httpx.TimeoutException) as e:
                     prefix = "Local LLM" if self.is_local else "OpenRouter"
                     if attempt == self.max_retries:
+                        if self.is_local:
+                            raise LocalModelExecutionError(f"Network error communicating with {prefix} ({self.base_url}): {e}", cause=e)
                         raise RemoteUnreachableError(f"Network error communicating with {prefix}: {e}", cause=e)
                     await asyncio.sleep(0.5 * attempt)
 
         prefix = "Local LLM" if self.is_local else "OpenRouter"
+        if self.is_local:
+            raise LocalModelExecutionError(f"{prefix} completion failed after max retries.")
         raise RemoteUnreachableError(f"{prefix} completion failed after max retries.")
 
     async def stream_response(
@@ -360,6 +384,9 @@ class LLMClient:
         }
         if reasoning is not None:
             payload["reasoning"] = reasoning
+        elif self.is_local:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload["reasoning_format"] = "deepseek"
         if provider is not None:
             payload["provider"] = provider
 

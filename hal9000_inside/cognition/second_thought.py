@@ -125,6 +125,10 @@ class RemoteCallGate:
     def is_in_flight(self) -> bool:
         return self._lock.locked()
 
+    @property
+    def in_flight_count(self) -> int:
+        return 1 if self._lock.locked() else 0
+
     async def run_gated(
         self,
         coro_factory: Callable[[], Coroutine[Any, Any, Any]],
@@ -592,3 +596,15 @@ class SecondThoughtController:
                 delivered = await self.on_speak_followup(item.turn_sequence, spoken, payload)
                 if delivered and item.task_id:
                     self.task_ledger.mark_delivery(item.task_id, TaskDeliveryStatus.DELIVERED)
+
+    async def shutdown(self) -> None:
+        """Cancel any pending background assessment task cleanly."""
+        if self._pending_worker_task is not None and not self._pending_worker_task.done():
+            self._pending_worker_task.cancel()
+            try:
+                await self._pending_worker_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._pending_worker_task = None
+        self._pending_assessment = None
+

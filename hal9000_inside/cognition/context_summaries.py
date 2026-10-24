@@ -184,6 +184,16 @@ class ContextSummaryManager:
         with self._lock:
             return self._local.summary_text
 
+    @property
+    def remote_snapshot(self) -> ContextSnapshot:
+        with self._lock:
+            return self._remote
+
+    @property
+    def local_snapshot(self) -> ContextSnapshot:
+        with self._lock:
+            return self._local
+
     def get_snapshots(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
             return {

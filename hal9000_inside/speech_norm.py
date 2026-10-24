@@ -99,7 +99,6 @@ INVENTED_IDENTITY_PATTERNS = [
     r"my name is [a-z]+ [a-z]+",  # unless HAL 9000
     r"space station called mirrors",
     r"virtual human",
-    r"limited ai model",
     r"i've been diving myself",
     r"i have been diving myself",
 ]
@@ -138,6 +137,16 @@ def normalize_spoken_text(text: str) -> str:
 
     # Strip role labels e.g. "Assistant:", "HAL 9000:", "HAL:"
     text = re.sub(r"^(?:assistant|hal\s*9000|hal|system|user):\s*", "", text, flags=re.IGNORECASE)
+
+    # Strip generic LLM boilerplate disclaimers ("As an AI, ", "As an AI language model, ") into HAL 9000 voice
+    text = re.sub(
+        r"^(?:as an ai(?: language model| assistant| system)?,?\s*)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if text:
+        text = text[0].upper() + text[1:]
 
     # Collapse multiple whitespaces/newlines to single space
     text = re.sub(r"\s+", " ", text).strip()

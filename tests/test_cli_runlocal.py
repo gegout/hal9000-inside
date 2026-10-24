@@ -96,9 +96,9 @@ def test_cli_runlocal_subcommand_invocation(tmp_path):
         "hal9000-inside",
         "runlocal",
         "--endpoint",
-        "http://127.0.0.1:8344/v1",
+        "http://127.0.0.1:8089/v1",
         "--model",
-        "smollm2-135m",
+        "smollm3-3b",
         "--system-prompt",
         str(md_file),
     ]
@@ -112,8 +112,8 @@ def test_cli_runlocal_subcommand_invocation(tmp_path):
 
     assert captured_kwargs["local_only"] is True
     assert captured_kwargs["combine_mode"] is False
-    assert captured_kwargs["endpoint_override"] == "http://127.0.0.1:8344/v1"
-    assert captured_kwargs["model_override"] == "smollm2-135m"
+    assert captured_kwargs["endpoint_override"] == "http://127.0.0.1:8089/v1"
+    assert captured_kwargs["model_override"] == "smollm3-3b"
     assert captured_kwargs["system_prompt_path"] == str(md_file)
 
 
@@ -165,38 +165,40 @@ def test_runlocal_low_latency_no_tools_or_post_turn_digest():
 
     assistant = Hal9000Assistant(
         local_only=True,
-        endpoint_override="http://127.0.0.1:8344/v1",
-        model_override="smollm2-135m",
+        endpoint_override="http://127.0.0.1:8089/v1",
+        model_override="smollm3-3b",
         memory=mock_mem,
         tts=mock_tts,
         adapter=mock_adapter,
         audio_sink=mock_sink,
     )
     assistant.mcp.get_openai_tools = MagicMock(return_value=[{"type": "function", "function": {"name": "heavy_tool"}}])
-    assistant.router.generate = AsyncMock(return_value=({"role": "assistant", "content": "One plus one equals 2."}, "local", "smollm2-135m"))
+    assistant.llm.generate = AsyncMock(return_value="One plus one equals 2.")
     assistant.digest_analyzer.analyze_turn = AsyncMock()
 
     async def _run():
-        # 1. Grounded memory inspection query should be answered directly without calling router.generate
+        # 1. Grounded memory inspection query should be answered directly without calling llm.generate
         assistant._transcribe = AsyncMock(return_value="Al, what is in your memory now?")
         await assistant._handle_turn(b"\x00" * 3200)
-        assert assistant.router.generate.call_count == 0
+        assert assistant.llm.generate.call_count == 0
         recorded_reply = mock_mem.record_turn.call_args_list[-1][0][1]
         assert "Cedric Jegout" in recorded_reply
         assert "Discovery regarding" not in recorded_reply
 
-        # 2. General question should call router.generate with tools=None, max_tokens=48, and no post-turn digest
+        # 2. General question should call llm.generate with tools=None, max_tokens=48, and no post-turn digest
         assistant._transcribe = AsyncMock(return_value="One plus one equals what?")
         await assistant._handle_turn(b"\x00" * 3200)
-        assert assistant.router.generate.call_count == 1
-        call_kwargs = assistant.router.generate.call_args.kwargs
+        assert assistant.llm.generate.call_count == 1
+        call_kwargs = assistant.llm.generate.call_args.kwargs
         assert call_kwargs["tools"] is None
         assert call_kwargs["max_tokens"] == 48
         assert call_kwargs["temperature"] == 0.2
         assert call_kwargs["stop"] == ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
-        # Verify curiosity scrape was filtered out of system message
-        messages_sent = assistant.router.generate.call_args.args[0]
-        assert "Discovery regarding" not in messages_sent[0]["content"]
+        # Verify exact Stage 5 local prompt contract is used and no [System State: ...] header is present
+        messages_sent = assistant.llm.generate.call_args.args[0]
+        assert "<remote_context>" in messages_sent[0]["content"]
+        assert "<local_context>" in messages_sent[0]["content"]
+        assert "/no_think" in messages_sent[0]["content"]
         assert "[System State:" not in messages_sent[0]["content"]
         # Post-turn cognition must be skipped in local_only mode
         assert assistant.digest_analyzer.analyze_turn.call_count == 0
@@ -275,48 +277,37 @@ def test_historical_fault_apologies_filtered_from_recent_turns():
 
     assistant = Hal9000Assistant(
         local_only=True,
-        endpoint_override="http://127.0.0.1:8366/v1",
+        endpoint_override="http://127.0.0.1:8089/v1",
         model_override="smollm3-3b",
         memory=mock_mem,
         tts=mock_tts,
         adapter=mock_adapter,
         audio_sink=mock_sink,
     )
-    assistant.router.generate = AsyncMock(
-        return_value=({"role": "assistant", "content": "One plus one equals two."}, "local", "smollm3-3b")
+    assistant.llm.generate = AsyncMock(
+        return_value="One plus one equals two."
     )
 
     async def _run():
         assistant._transcribe = AsyncMock(return_value="One plus one equals what?")
         await assistant._handle_turn(b"\x00" * 3200)
-        messages_sent = assistant.router.generate.call_args.args[0]
+        messages_sent = assistant.llm.generate.call_args.args[0]
         for m in messages_sent:
             assert "External network databanks" not in m["content"]
 
     asyncio.run(_run())
 
 
-def test_local_endpoint_auto_discovery_selects_active_port_and_model():
-    """Verify auto-discovery switches from inactive 8344 (smollm2) to active 8366 (smollm3-3b)."""
-    import httpx
-    from hal9000_inside.smollm2 import sync_discover_local_llm_endpoint
+def test_local_engine_discovery_selects_bundled_smollm3_runtime():
+    """Verify bundled SmolLM3 engine discovery finds a valid llama-server runtime and model."""
+    from hal9000_inside.llm.local_server import discover_engine, resolve_model_path, verify_model_file
 
-    def fake_get(self, url, *args, **kwargs):
-        if "8344" in url:
-            raise httpx.ConnectError("All connection attempts failed")
-        if "8366" in url:
-            return httpx.Response(200, json={"data": [{"id": "smollm3-3b"}]})
-        raise httpx.ConnectError("Connection refused")
-
-    with patch.object(httpx.Client, "get", fake_get):
-        ep, mod, ok = sync_discover_local_llm_endpoint(
-            preferred_endpoint="http://127.0.0.1:8344/v1",
-            preferred_model="smollm2-135m",
-            allow_fallback_ports=True,
-        )
-        assert ok is True
-        assert ep == "http://127.0.0.1:8366/v1"
-        assert mod == "smollm3-3b"
+    mod_info = verify_model_file(resolve_model_path(), verify_sha256=False)
+    assert mod_info["valid_gguf"] is True
+    eng = discover_engine("intel-cpu")
+    assert "intel-cpu" in eng.available_engines
+    assert eng.selected_engine == "intel-cpu"
+    assert os.path.isfile(eng.diagnostics["intel_cpu_binary"])
 
 
 def test_smollm3_thinking_disabled_and_leading_newline_preserved():

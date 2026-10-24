@@ -75,6 +75,7 @@ class SleepManager:
         clock: Optional[Any] = None,
         wiki_client: Optional[Any] = None,
         knowledge_client: Optional[Any] = None,
+        remote_gate: Optional[Any] = None,
     ):
         self.memory = memory_store
         self.curiosity = curiosity_engine
@@ -84,6 +85,7 @@ class SleepManager:
         self.interoception = interoception_monitor
         self.wiki = wiki_client
         self.knowledge = knowledge_client
+        self.remote_gate = remote_gate
         self.budget = budget or SleepBudget()
         self.clock = clock or time
         self.data_dir = data_dir or getattr(memory_store, "data_dir", os.path.expanduser("~/.local/share/hal9000-inside"))
@@ -122,6 +124,13 @@ class SleepManager:
 
     def is_wake_requested(self) -> bool:
         return self._stop_event.is_set()
+
+    async def _run_remote_gated(self, coro_factory: Callable[[], Any]) -> Any:
+        """Execute a sleep-mode remote model call through the shared 30-second single-flight gate if configured."""
+        gate = self.remote_gate or getattr(self.router, "remote_gate", None)
+        if gate is not None and hasattr(gate, "run_gated"):
+            return await gate.run_gated(coro_factory, cancel_check=self.is_wake_requested)
+        return await coro_factory()
 
     def _is_online(self) -> bool:
         """Check if remote model/network is available."""
@@ -696,35 +705,43 @@ class SleepManager:
                 ]
                 sleep_client = getattr(self.router, "remote_client", None) or self.router
                 if hasattr(sleep_client, "stream_response"):
-                    collected_tokens: List[str] = []
-                    async for chunk in sleep_client.stream_response(
-                        messages=messages,
-                        model=sleep_model,
-                        max_tokens=65536,
-                        reasoning={"effort": "max"},
-                        provider={"require_parameters": True},
-                    ):
-                        collected_tokens.append(chunk)
-                    reply = "".join(collected_tokens).strip()
-                    if not reply and hasattr(sleep_client, "generate_response"):
-                        reply = await sleep_client.generate_response(
+                    async def _do_sleep_stream() -> str:
+                        collected_tokens: List[str] = []
+                        async for chunk in sleep_client.stream_response(
                             messages=messages,
                             model=sleep_model,
                             max_tokens=65536,
                             reasoning={"effort": "max"},
                             provider={"require_parameters": True},
-                        )
+                        ):
+                            collected_tokens.append(chunk)
+                        out = "".join(collected_tokens).strip()
+                        if not out and hasattr(sleep_client, "generate_response"):
+                            out = await sleep_client.generate_response(
+                                messages=messages,
+                                model=sleep_model,
+                                max_tokens=65536,
+                                reasoning={"effort": "max"},
+                                provider={"require_parameters": True},
+                            )
+                        return str(out or "").strip()
+
+                    reply = await self._run_remote_gated(_do_sleep_stream)
                     source = "remote_model" if not getattr(sleep_client, "is_local", False) else "local_model"
                 elif hasattr(self.router, "generate"):
-                    reply, route_used, _ = await self.router.generate(messages, max_tokens=150)
+                    reply, route_used, _ = await self._run_remote_gated(
+                        lambda: self.router.generate(messages, max_tokens=150)
+                    )
                     source = "remote_model" if route_used == "remote" else "local_model"
                 elif getattr(self.router, "remote_client", None):
-                    reply = await self.router.remote_client.generate_response(
-                        messages,
-                        model=sleep_model,
-                        max_tokens=65536,
-                        reasoning={"effort": "max"},
-                        provider={"require_parameters": True},
+                    reply = await self._run_remote_gated(
+                        lambda: self.router.remote_client.generate_response(
+                            messages,
+                            model=sleep_model,
+                            max_tokens=65536,
+                            reasoning={"effort": "max"},
+                            provider={"require_parameters": True},
+                        )
                     )
                     source = "remote_model"
                 else:
@@ -778,10 +795,14 @@ class SleepManager:
                 {"role": "user", "content": f"How would HAL 9000 respond if asked: '{prediction}'?"},
             ]
             if hasattr(self.router, "generate"):
-                reply, route_used, _ = await self.router.generate(prompt, max_tokens=120)
+                reply, route_used, _ = await self._run_remote_gated(
+                    lambda: self.router.generate(prompt, max_tokens=120)
+                )
                 source = "remote_model" if route_used == "remote" else "local_model"
             elif getattr(self.router, "remote_client", None):
-                reply = await self.router.remote_client.generate_response(prompt, max_tokens=120)
+                reply = await self._run_remote_gated(
+                    lambda: self.router.remote_client.generate_response(prompt, max_tokens=120)
+                )
                 source = "remote_model"
             else:
                 reply = await self.router.generate_response(prompt, max_tokens=120)
