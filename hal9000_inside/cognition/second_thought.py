@@ -176,13 +176,19 @@ class SecondThoughtController:
         is_safe_boundary_fn: Optional[Callable[[], bool]] = None,
         silence_grace_seconds: float = 2.0,
         grace_sleep_fn: Optional[Callable[[float], Coroutine[Any, Any, None]]] = None,
+        brain_controller: Optional[Any] = None,
         *,
         remote_llm: Optional[Any] = None,
     ) -> None:
         self.remote_llm = remote_llm if remote_llm is not None else remote_llm_client
         self.memory = memory_store
-        self.context_manager = context_manager or ContextSummaryManager(memory_store)
-        self.task_ledger = task_ledger or TaskLedger()
+        self.brain_controller = brain_controller
+        self.context_manager = context_manager or ContextSummaryManager(memory_store, brain_controller=brain_controller)
+        self.task_ledger = task_ledger or TaskLedger(brain_controller=brain_controller)
+        if self.brain_controller is not None and getattr(self.task_ledger, "brain_controller", None) is None:
+            self.task_ledger.brain_controller = self.brain_controller
+        if self.brain_controller is not None and getattr(self.context_manager, "brain_controller", None) is None:
+            self.context_manager.brain_controller = self.brain_controller
         self.curiosity = curiosity_engine
         self.knowledge = knowledge_client
         self.wiki = wiki_client
@@ -664,9 +670,10 @@ class SecondThoughtController:
 
         # 1. Segregated storage in internal_assessments
         model_id = getattr(self.remote_llm, "model", "remote-reflection") if self.remote_llm else "local-research"
+        assessment_id: Optional[str] = None
         if hasattr(self.memory, "record_internal_assessment"):
             try:
-                self.memory.record_internal_assessment(
+                assessment_id = self.memory.record_internal_assessment(
                     turn_id=item.turn_id,
                     session_id=item.session_id,
                     kind="second_thought",
@@ -676,6 +683,47 @@ class SecondThoughtController:
                 )
             except Exception as exc:
                 logger.debug("Failed to record second_thought assessment: %s", exc)
+
+        # Publish canonical SECOND_THOUGHT brain event from committed internal assessment record
+        if self.brain_controller is not None:
+            try:
+                conf = float(payload.confidence) if payload.confidence is not None else 0.9
+                uncertainty = round(max(0.0, min(1.0, 1.0 - conf)), 3)
+                is_owed = bool(item.needs_research or item.task_id)
+                if is_owed:
+                    intended_action = "deliver_pending_research"
+                elif payload.decision == SecondThoughtDecision.NECESSARY_CORRECTION and payload.spoken_followup:
+                    intended_action = "schedule_spoken_correction"
+                elif payload.decision == SecondThoughtDecision.RESEARCH_NEEDED or payload.research_queries:
+                    intended_action = "enqueue_deep_research"
+                else:
+                    intended_action = "silent_context_refresh"
+
+                summary_text = (
+                    payload.spoken_followup
+                    or payload.remote_context_summary
+                    or (payload.facts_to_remember[0].text if payload.facts_to_remember else "")
+                    or payload.decision.value
+                )
+                created_ts = getattr(item, "created_at_monotonic", getattr(item, "created_at", None))
+                elapsed_ms = max(0.0, (time.monotonic() - created_ts) * 1000.0) if created_ts else None
+                self.brain_controller.publish_event(
+                    event_type="SECOND_THOUGHT",
+                    turn_id=item.turn_id,
+                    task_id=item.task_id,
+                    record_id=assessment_id or f"st-{item.turn_id}",
+                    payload={
+                        "decision": payload.decision.value,
+                        "confidence": round(conf, 3),
+                        "uncertainty": uncertainty,
+                        "intended_action": intended_action,
+                        "summary": summary_text,
+                        "needs_research": bool(item.needs_research),
+                        "duration_ms": elapsed_ms,
+                    },
+                )
+            except Exception as exc:
+                logger.debug("Failed to publish SECOND_THOUGHT brain event: %s", exc)
 
         # 2. Update bounded <=64-token remote_context
         if payload.remote_context_summary:

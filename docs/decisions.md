@@ -128,3 +128,78 @@ This document records implementation decisions resolved autonomously during the 
      - First sentence audio must be submitted to the playback sink **before** the final token of sentence 2+ finishes arriving (`first_audio_submitted_ns < generation_complete_ns`).
      - Inter-sentence playback gap when synthesis of sentence $k+1$ completes during playback of sentence $k$: **$\le 80\text{ ms}$**.
 
+---
+
+## Decision 13: Practical Brain Activity Event Model & Source-of-Truth Traceability (`hal9000_inside/ui/brain_view.py`)
+- **Context**: Background cognition (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) must be rendered cleanly in `stdout` using `🧠` blocks and optionally persisted to `--brain-log <path>` in append-only JSONL format, without calling any LLM or fabricating fields, and never exposing raw chain-of-thought, hidden reasoning, model analysis tokens, or internal prompts.
+- **Resolution**:
+  - **Canonical Event Envelope (`BrainEvent`)**:
+    - Fields: `schema_version` (`"1.0"`), `event_id` (`evt-<uuid4_hex[:12]>`), `sequence` (process-monotonic positive integer starting at `1` per logger/session instance, with explicit `session_id` / `restart_count` metadata on restart), `timestamp` (timezone-aware UTC ISO-8601 `YYYY-MM-DDTHH:MM:SS.mmm+00:00`), `event_type` (`SECOND_THOUGHT`, `DEEP_SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`), `turn_id`, `task_id`, `record_id`, and `payload` (redacted, control-escaped dictionary of stored record fields).
+  - **Source-of-Truth Mapping**:
+    1. **`SECOND_THOUGHT`**: Published by `SecondThoughtController._commit_result` immediately after `MemoryStore.record_internal_assessment` commits (using the returned `assessment_id` as `record_id`). Displays `decision` (`NO_RESPONSE_NEEDED`, `USEFUL_ADDITION`, `NECESSARY_CORRECTION`), `uncertainty` (`1.0 - confidence`, plus `confidence`), `intended_action` (e.g., `silent_context_refresh`, `schedule_spoken_correction`, `run_deep_research`, `deliver_pending_work`), and concise operational `reason`. Any `<think>` / raw reasoning blocks are already stripped before record storage and are additionally stripped by the sanitizer.
+    2. **`DEEP_SEARCH`**: Published from `TaskLedger` state transitions (`record_execution_start`, intermediate `add_evidence` progress, and terminal `complete_task` / `cancel_active` / `check_utterance_cancels_task`) using `task_id` and `record_id = f"{task_id}:{execution_status}:{len(evidence_records)}"`. Includes `objective` (`originating_request` / `topic`), `phase` (`start`, `progress`, `completed`, `partial`, `failed`, `cancelled`), `sources_checked`, `evidence_count`, and in `full` mode `required_tools`, `duration_ms`, and `transition`.
+    3. **`FINDINGS`**: Published when a `TaskLedger` research task reaches a terminal outcome (`completed`, `partial`, `failed`, `cancelled`) or when `SecondThoughtController` commits research findings, referencing the `PendingTask` record (`task_id`, `record_id`). Includes `summary` (`synthesized_findings`), deduplicated `evidence_urls` (preserving order of first appearance within the block), `unresolved_points` (`limitations`), `execution_status`, and `delivery_status`.
+    4. **`CONTEXT`**: Published by `ContextSummaryManager` whenever `local_context` or `remote_context` is committed to SQLite (`context_snapshots` table, `record_id = f"ctx-{kind}-{updated_at_ns}"`). Contains both `local_context` and `remote_context` snapshots (`summary_text`, `token_count`, `source_turn_id`, `changed_kind`). The renderer tracks the last displayed `(local_text, remote_text)` pair and suppresses the `CONTEXT` block if neither snapshot's content changed, while preserving the exact stored $\le 64$-token text without regenerating or truncating it.
+    5. **`REFLECTION`**: Published by `SleepManager` during sleep consolidation (`_consolidate_memories`) and self-model reflection (`_reflect_and_tune_self_model`), referencing the committed `self_model.json` history entry (`record_id = f"refl-{episode_id}"`). Distinguishes `proposed` vs. `applied` tunable changes (`parameter`, `before`, `proposed`, `after`, `applied`, `reason`) and reports memory consolidation exclusively as counts (`memories_inspected`, `duplicates_merged`, `contradictions_lowered`, `stale_deactivated`, `summaries_written`)—never memory content.
+    6. **`SLEEP`**: Published by `SleepManager.run_sleep_cycle` on `enter` and `leave` (`record_id = episode_id`). Reports `phase` (`enter` or `leave`), `scheduled_jobs` vs. `completed_jobs` (and `skipped_jobs`), and `budget_consumed` with explicit units (`duration_seconds` / `max_duration_seconds` in `s`, `tokens_used` / `max_tokens` in `tokens`, `web_fetches_used` / `max_web_fetches` in `fetches`).
+
+## Decision 14: Single Terminal Output Owner, Non-Blocking Queues, Coalescing & Cadence (`hal9000_inside/ui/terminal.py`)
+- **Context**: Brain blocks must appear as committed lines above the live status line without interleaving with dialogue or status updates, without blocking producers on stdout/disk I/O, and while respecting search cadence limits and backpressure.
+- **Resolution**:
+  - **Single Terminal Output Owner**:
+    - `TerminalUI` owns all writes to `sys.stdout` via an internal lock and a dedicated background daemon writer thread (`_stdout_writer_loop`) fed by a bounded display handoff queue (`max_display_queue_size = 64`).
+    - `TerminalUI` tracks the active live line (`_active_live_line`) and any active text-entry prompt buffer (`_input_mode_active`, `_input_prompt_text`).
+    - Every committed line or brain block executes atomically inside the single writer:
+      1. If interactive TTY (`isatty()`), clear the live status line (`\r\033[K`).
+      2. Write the complete committed line or multi-line `🧠` block ending with `\n`.
+      3. If interactive TTY and a live status line or input prompt is active, redraw it immediately (`\r\033[K<live_line_or_prompt>`).
+  - **Cadence & Coalescing**:
+    - `DEEP_SEARCH` `start` and terminal (`completed`, `partial`, `failed`, `cancelled`) events bypass cadence delays and print immediately as capacity permits.
+    - Intermediate `DEEP_SEARCH` (`phase == "progress"`) events are rate-limited to at most **once every 10.0 seconds per `task_id`**. Intervening progress updates within the 10s window are coalesced in-place into the latest pending progress state for that `task_id` (and flushed when the 10s timer expires or superseded if a terminal event arrives first).
+    - Under display queue backpressure (when the bounded display queue is full):
+      1. First coalesce any queued superseded `CONTEXT` updates (keeping only the newest snapshot) and queued intermediate `DEEP_SEARCH` progress updates for the same `task_id`.
+      2. Preserve `DEEP_SEARCH` start/terminal states, `FINDINGS`, `SECOND_THOUGHT`, `REFLECTION`, and `SLEEP` where capacity permits.
+      3. If the queue is still at capacity after coalescing, drop the incoming display event without blocking the caller and increment `_dropped_display_events`.
+      4. Once output capacity recovers, emit a distinct diagnostic line: `[RENDERER DIAGNOSTIC] Dropped N display event(s) due to output backpressure.` (explicitly labeled as a renderer diagnostic, never as a cognitive record).
+  - **Environment & Sanitization**:
+    - Redirected `stdout` (`not sys.stdout.isatty()`): disables ANSI color codes and cursor movement sequences (`\r\033[K`), emitting clean plain-text blocks and suppressing ephemeral in-place status redraws.
+    - `NO_COLOR` (when set and non-empty in `os.environ`): strips all ANSI color/style codes while preserving plain-text structure, indentation, and live-line carriage-return clearing on TTYs.
+    - `sanitize_terminal_text()` strips ANSI CSI/OSC/ESC sequences (`\x1b\[...`, `\x1b]...`, `\x1b`), control characters (`\x00-\x08`, `\x0b-\x1f`, `\x7f-\x9f`), bare `\r`, and neutralizes any embedded `\n🧠` or line-leading `🧠` inside untrusted record fields/URLs so external content cannot inject fake headings or cursor manipulation.
+    - `redact_sensitive_text()` and `redact_payload()` deterministically redact OpenRouter keys (`sk-or-v1-...`, `sk-...`), `Bearer <token>`, URL userinfo (`https://user:pass@host`), query secret parameters (`api_key=`, `token=`, `key=`, `secret=`, `password=`, `auth=`), and config/dict keys matching `api_key`, `secret`, `token`, `password`, `authorization`, `credential`, `private_key` to `[REDACTED]`.
+    - `logging_config.py` explicitly binds `StreamHandler(sys.stderr)` and avoids duplicate handlers on repeated `setup_session_logging()` calls so technical debug logs and tracebacks go strictly to `stderr` and the session log file, never `stdout`.
+
+## Decision 15: `--brain-view` Modes, Runtime Key `B` & `--brain-log` JSONL Persistence
+- **Context**: Users need CLI/config control (`--brain-view compact|full|off`, default `compact`), runtime key `B` cycling, and independent append-only JSONL logging (`--brain-log <path>`).
+- **Resolution**:
+  - **View Modes**:
+    - `compact` (default): shows concise `SECOND THOUGHT` decision/uncertainty/action, `DEEP SEARCH` start/10s-progress/terminal with objective & sources, `FINDINGS` summary/deduplicated URLs/unresolved/status, changed `CONTEXT` snapshots, brief `REFLECTION` tunable diffs & consolidation counts, and `SLEEP` enter/leave summaries.
+    - `full`: adds `record_id`, `event_id`, tool names (`required_tools`), evidence reference details/snippets, task transition & elapsed `duration_ms`, and full reflection telemetry reasons.
+    - `off`: suppresses all `🧠` stdout blocks while preserving normal dialogue and live status line behavior.
+  - **Runtime Key `B`**:
+    - Existing keymap in `Hal9000Assistant._keyboard_listener`: `[Space]` (PTT), `[M]` (Mute), `[C]` (Cancel), `[S]` (Sleep), `[Q]` / `Ctrl+C` (Quit). No conflict with `B`/`b`.
+    - Pressing `B` or `b` when `not self.ui.is_text_input_active()` cycles `compact → full → off → compact`, updates the active mode indicator in the live status line (`Brain: compact|full|off`), and affects only future events without replaying historical blocks. When text entry mode is active (`ui.is_text_input_active()`), `B`/`b` is passed through to the text input buffer and never consumed as a mode toggle.
+  - **Append-Only JSONL Log (`--brain-log <path>`)**:
+    - Receives every canonical redacted `BrainEvent` **before** display mode filtering (`off`/`compact`/`full`), 10s search progress cadence limiting, or display backpressure coalescing.
+    - Uses its own bounded queue (`max_log_queue_size = 256`) and single background writer thread.
+    - Creates new files with `0o600` (`rw-------`) permissions (and parent directories with `0o700`). Checks snap confinement / writability on initialization and reports unwritable paths clearly via `stderr` / UI warning without crashing the assistant.
+    - **Restart & Incomplete Trailing Line Handling**: On startup, if the target file exists and is non-empty, inspects the tail of the file: if the last line does not end with `\n` or fails `json.loads()`, truncates or quarantines the corrupted partial trailing bytes before appending a newline and emits a `log_recovered_incomplete_line` diagnostic metadata notice so subsequent JSONL lines remain valid one-JSON-object-per-line records.
+    - **Sequence Scope & Overflow Reporting**: `sequence` is monotonic (`1, 2, 3, ...`) per process session (paired with `session_boot_id`). If the log queue overflows or a disk write error occurs, the logger drops the event without blocking foreground work, records the missed sequence range `[first_missed_seq, last_missed_seq]`, and writes a `"event_type": "LOG_DIAGNOSTIC"` gap record as soon as the queue/disk recovers so a partial log never masquerades as complete.
+    - **Bounded Shutdown**: `close(timeout=1.5)` flushes accepted queued events within a strict deadline (`1.5s`) and exits cleanly even if the underlying stream/disk is stalled.
+
+## Decision 16: First-Audio Latency Regression Budget (`--brain-view off` vs `--brain-view full`)
+- **Context**: Before performance changes, we must define a first-audio latency regression budget and compare `--brain-view off` versus `--brain-view full` using identical workloads and throttled `stdout`.
+- **Resolution**:
+  - **First-Audio Latency Regression Budget**:
+    - Producer-side `publish_event()` enqueue overhead on the foreground event loop: **median $\le 0.5\text{ ms}$, p95 $\le 2.0\text{ ms}$**.
+    - End-to-end turn first-audio latency (`first_audio_submitted_ns - user_speech_end_ns`) difference between `--brain-view off` and `--brain-view full` under identical deterministic streaming workloads with throttled `stdout` (simulated slow terminal writer at `5 ms` per write and bursty background brain events):
+      - **Median regression budget**: **$\le 5.0\text{ ms}$** (`median(full) - median(off) <= 5.0 ms`).
+      - **p95 regression budget**: **$\le 15.0\text{ ms}$** (`p95(full) - p95(off) <= 15.0 ms`).
+      - Foreground audio/STT/TTS tasks must experience **0 ms of direct `stdout` / file I/O awaiting** (`0` blocking writes on the asyncio event loop thread).
+  - **Measured Verification Results (`tests/test_brain_view.py::test_first_audio_latency_off_vs_full_within_budget`)**:
+    - Workload: `N = 20` identical streaming speech turns per mode (`40` measured turns after warmup), emitting `CONTEXT`, `DEEP_SEARCH`, and `SECOND_THOUGHT` events on the foreground turn path with a throttled `stdout` stream (`5.0 ms` artificial write delay per terminal write) and active `--brain-log` JSONL writer.
+    - `--brain-view off` (`N = 20`): **median = `3.597 ms`**, **p95 = `3.864 ms`**.
+    - `--brain-view full` (`N = 20`): **median = `3.620 ms`**, **p95 = `3.920 ms`**.
+    - **Measured Delta (`full - off`)**: **median delta = `+0.023 ms`** (budget $\le 5.0\text{ ms}$), **p95 delta = `+0.056 ms`** (budget $\le 15.0\text{ ms}$).
+
+
+

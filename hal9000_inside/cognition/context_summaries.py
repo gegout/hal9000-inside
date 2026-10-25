@@ -107,11 +107,14 @@ class ContextSummaryManager:
         memory_store: Optional[Any] = None,
         token_counter: Optional[Callable[[str], int]] = None,
         max_tokens: int = MAX_CONTEXT_SUMMARY_TOKENS,
+        brain_controller: Optional[Any] = None,
     ) -> None:
         self.memory_store = memory_store
         self._token_counter = token_counter or _default_token_counter
         self.max_tokens = max_tokens
+        self.brain_controller = brain_controller
         self._lock = threading.RLock()
+        self._update_seq = 0
 
         default_remote, remote_toks = compress_to_token_budget(
             DEFAULT_REMOTE_CONTEXT, self._token_counter, self.max_tokens
@@ -127,6 +130,46 @@ class ContextSummaryManager:
             self._load_from_store()
             if hasattr(self.memory_store, "register_mutation_callback"):
                 self.memory_store.register_mutation_callback(self._on_memory_mutation)
+
+        self._seed_brain_controller()
+
+    def set_brain_controller(self, brain_controller: Optional[Any]) -> None:
+        with self._lock:
+            self.brain_controller = brain_controller
+            self._seed_brain_controller()
+
+    def _seed_brain_controller(self) -> None:
+        if self.brain_controller is not None and hasattr(self.brain_controller, "_last_context_pair"):
+            try:
+                self.brain_controller._last_context_pair = (
+                    self._local.summary_text,
+                    self._remote.summary_text,
+                )
+            except Exception:
+                pass
+
+    def _emit_context_event(self, changed_kind: str, snap: ContextSnapshot) -> None:
+        if self.brain_controller is None:
+            return
+        try:
+            self._update_seq += 1
+            rec_id = f"ctx-{changed_kind}-{self._update_seq}"
+            self.brain_controller.publish_event(
+                event_type="CONTEXT",
+                turn_id=snap.source_turn_id,
+                task_id=None,
+                record_id=rec_id,
+                payload={
+                    "changed_kind": changed_kind,
+                    "local_context": self._local.summary_text,
+                    "local_tokens": self._local.token_count,
+                    "remote_context": self._remote.summary_text,
+                    "remote_tokens": self._remote.token_count,
+                    "source_turn_id": snap.source_turn_id,
+                },
+            )
+        except Exception as exc:
+            logger.debug("Failed to publish CONTEXT brain event: %s", exc)
 
     def set_token_counter(self, token_counter: Callable[[str], int]) -> None:
         with self._lock:
@@ -227,6 +270,7 @@ class ContextSummaryManager:
                 return self._remote
             self._remote = ContextSnapshot("remote_context", compressed, tok_count, source_turn_id)
             self._persist(self._remote)
+            self._emit_context_event("remote_context", self._remote)
             return self._remote
 
     def update_local_context(
@@ -247,6 +291,7 @@ class ContextSummaryManager:
                 return self._local
             self._local = ContextSnapshot("local_context", compressed, tok_count, source_turn_id)
             self._persist(self._local)
+            self._emit_context_event("local_context", self._local)
             return self._local
 
     def synthesize_local_context(

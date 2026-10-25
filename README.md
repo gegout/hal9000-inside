@@ -2,7 +2,7 @@
 
 > *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-[![Version](https://img.shields.io/badge/version-0.6.1-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Version](https://img.shields.io/badge/version-0.6.2-crimson.svg)](https://github.com/cgegout/hal9000-inside)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
@@ -17,7 +17,11 @@
   - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from `llama-server` through a pre-segmentation sanitizer (`PreSegmentationSanitizer`), incremental sentence/clause segmenter (`IncrementalSpeechSegmenter`), overlapping `HalPiperTTS` synthesis (`22,050 Hz`), and ordered playback with bounded backpressure queues (`StreamingSpeechPipeline`).
   - **Explicit Barge-In Capability Modes (`--barge-in auto|on|off`)**: Supports full-duplex acoustic barge-in with reference-aligned NLMS echo cancellation and double-talk hysteresis when PipeWire/PulseAudio AEC or a calibrated echo profile (`hal9000-inside calibrate-echo` / `validate-barge-in`) is present, degrading cleanly to safe half-duplex (`off`) otherwise.
   - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only includes what the user actually heard.
-  - Push-to-Talk (`SPACE`), Mute toggle (`M`), Manual Sleep toggle (`S`), and instant Speech Interruption (`ESC` / `C`).
+  - Push-to-Talk (`SPACE`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`ESC` / `C`).
+- 🧠 **Practical Brain Activity Rendering (`--brain-view` & `--brain-log`)**
+  - **Non-Blocking `🧠` Stdout Blocks**: Renders committed background cognition events (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) above the live terminal status line without competing with dialogue or delaying first-audio latency.
+  - **Runtime View Cycling (`B`)**: Switch between `compact` (default), `full`, and `off` at runtime by pressing `B` (ignored during text entry), or set `--brain-view compact|full|off` via CLI / `config.toml`.
+  - **Append-Only JSONL Audit Log (`--brain-log <path>`)**: Independently writes structured, credential-redacted JSONL cognition events (`0o600` permissions, automatic recovery of incomplete trailing lines on restart, and sequence gap diagnostics) even when `--brain-view off` is selected.
 - 🧠 **Bundled Local SmolLM3-3B + Parallel Remote Second-Thought Architecture**
   - **Immediate Local Dialogue (`SmolLM3-3B`)**: Every accepted user turn is answered immediately by a bundled, single-owner supervised `llama-server` running `SmolLM3-3B-Q4_K_M.gguf` in verified non-reasoning mode (`--reasoning-budget 0`, `chat_template_kwargs: {"enable_thinking": false}`, `/no_think`).
   - **Multi-Backend Hardware Discovery (`--local-engine`)**: Supports `intel-cpu` (OpenMP CPU), `intel-gpu` (Vulkan iGPU/Arc), `nvidia-gpu` (CUDA), and `auto` with strict backend isolation (never activates NVIDIA when an Intel-only engine is selected).
@@ -82,7 +86,7 @@
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.6.1_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.6.2_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record
@@ -126,7 +130,7 @@ MODEL=google/gemini-2.5-flash-lite
 
 ### 2. Master Configuration (`~/.hal9000-inside/config.toml`)
 On first launch, HAL 9000 Inside automatically generates `~/.hal9000-inside/config.toml` organized into four layers:
-- `[cli]`: `auto_mode`, `push_to_talk`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
+- `[cli]`: `auto_mode`, `push_to_talk`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `barge_in` (`"auto"`, `"on"`, `"off"`), `brain_view` (`"compact"`, `"full"`, `"off"`), `brain_log`, `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
 - `[environment]`: `data_dir` (`~/.local/share/hal9000-inside`), `myna_socket_path`, `cuda_visible_devices`, `ze_affinity_mask`.
 - `[files]`: `openrouter_config_path`, `system_prompt_path`, `tts_model_path`, `e5_model_dir`, `parakeet_model_dir`.
 - `[engine]`: `[engine.llm]`, `[engine.audio]`, `[engine.sleep]`, `[engine.memory]`, `[engine.wikipedia]`, and `[engine.knowledge]`.
@@ -155,6 +159,9 @@ hal9000-inside run --local-engine nvidia-gpu
 # Run with explicit barge-in mode (auto, on, off)
 hal9000-inside run --barge-in auto
 
+# Control background cognition stdout rendering (compact, full, off) and JSONL logging
+hal9000-inside run --brain-view compact --brain-log ~/.local/share/hal9000-inside/brain.jsonl
+
 # Calibrate acoustic echo delay/attenuation and validate physical barge-in
 hal9000-inside calibrate-echo
 hal9000-inside validate-barge-in
@@ -169,8 +176,8 @@ Runs exclusively on the local `SmolLM3-3B` model with zero external network call
 # Default supervised local SmolLM3-3B on http://127.0.0.1:8089/v1
 hal9000-inside runlocal
 
-# Specify local engine or custom Markdown system prompt
-hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/system_prompt.md
+# Specify local engine, custom Markdown system prompt, or brain view mode
+hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/system_prompt.md --brain-view full
 ```
 
 #### Interactive Keyboard Controls (`run` & `runlocal`)
@@ -178,14 +185,54 @@ hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/
 | :--- | :--- |
 | **`SPACE`** | Trigger Push-to-Talk recording (when in PTT mode) |
 | **`M`** | Toggle Microphone Mute / Unmute |
+| **`B`** | Cycle Brain Activity View mode (`compact → full → off`, ignored during text entry) |
 | **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode |
 | **`ESC` / `C`** | Immediately interrupt and cancel HAL's current speech output |
 | **`Q`** | Gracefully shut down HAL 9000 Inside |
 
+#### Brain Activity View (`--brain-view` & `--brain-log`)
+HAL 9000 renders committed background cognition above the live terminal status line using `🧠` blocks without exposing raw chain-of-thought (`<think>`, `<reasoning>`), internal prompts, or unredacted credentials (`[REDACTED]`):
+- **Events**:
+  - `🧠 SECOND THOUGHT`: concise operational decision summary, uncertainty (`0.00–1.00`), and intended next action.
+  - `🧠 DEEP SEARCH`: search objective, phase (`start`, `progress` rate-limited & coalesced to at most once every `10s` per task, or terminal `completed` / `partial` / `failed` / `cancelled`), and sources checked.
+  - `🧠 FINDINGS`: verified results summary, deduplicated evidence URLs, unresolved points, and execution/delivery status.
+  - `🧠 CONTEXT`: printed only when `local_context` or `remote_context` content changes, preserving the exact stored $\le 64$-token snapshot.
+  - `🧠 REFLECTION`: self-model tunable parameter changes (`before`, `proposed`, `after`, `applied`, and `reason`) and memory consolidation counts (`inspected`, `merged`, `contradictions_lowered`, `stale_deactivated`, `summaries_written`)—never raw memory content.
+  - `🧠 SLEEP`: cycle `enter`/`leave`, `scheduled` vs `completed` jobs, and budget consumed with explicit units (`s`, `tokens`, `fetches`).
+- **Backpressure & Environment**: Uses bounded non-blocking queues and a single terminal output owner (`TerminalUI`). Under slow or blocked output, superseded `CONTEXT` and intermediate `DEEP SEARCH` progress updates coalesce first; if capacity is exhausted, display events drop without delaying audio/STT/TTS and report `[RENDERER DIAGNOSTIC] Dropped N display event(s) due to output backpressure.` on recovery. Redirected `stdout` and `NO_COLOR=1` emit clean plain-text blocks without ANSI escapes or cursor movement.
+
+**Representative `compact` output:**
+```text
+[14:22:05] 🧠 SECOND THOUGHT [turn=turn_04, task=task_8a1f2c90, rec=assess_12]
+  decision: Verify AE-35 telemetry anomaly | uncertainty: 0.18 | next: research_followup
+  summary: Local reply acknowledged user request; verifying telemetry records.
+[14:22:05] 🧠 DEEP SEARCH [turn=turn_04, task=task_8a1f2c90, rec=task_8a1f2c90:start:0]
+  objective: Check AE-35 fault prediction logs
+  status: start — started search (2 tool(s) planned) (sources: knowledge_search, web_fetch_wikipedia_page)
+[14:22:08] 🧠 FINDINGS [turn=turn_04, task=task_8a1f2c90, rec=task_8a1f2c90:findings]
+  status: completed (delivery=ready_to_deliver)
+  results: Telemetry indicates zero fault drift across primary array.
+  evidence: https://en.wikipedia.org/wiki/2001:_A_Space_Odyssey
+  unresolved: none
+```
+
+**Representative `full` output:**
+```text
+[14:25:10] 🧠 REFLECTION [rec=refl-ep_9b4c]
+  tunables:
+    - silence_timeout_seconds: before=2.0, proposed=2.4, after=2.4 [APPLIED] (reason: Reduce premature cutoffs)
+  consolidation: inspected=18, merged=2, contradictions_lowered=1, stale_deactivated=0, summaries_written=1
+  details: episode=ep_9b4c
+[14:25:11] 🧠 SLEEP [rec=ep_9b4c:leave]
+  phase: leave | jobs: scheduled=[episodic_replay, memory_consolidation, curiosity, predictive_rehearsal], completed=[episodic_replay, memory_consolidation, curiosity, predictive_rehearsal]
+  budget: duration=12.40s/300.00s, tokens=410/8000 tokens, fetches=1/4 fetches
+  details: skipped=none
+```
+
 ### 4. Headless Cognitive Sleep Cycle (`sleep`)
 Run offline memory consolidation, episodic replay, and curiosity research without opening audio devices:
 ```bash
-hal9000-inside sleep --for 10
+hal9000-inside sleep --for 10 --brain-view full
 ```
 
 ### 5. Memory Inspection & Management (`memory`)

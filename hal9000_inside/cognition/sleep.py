@@ -76,6 +76,7 @@ class SleepManager:
         wiki_client: Optional[Any] = None,
         knowledge_client: Optional[Any] = None,
         remote_gate: Optional[Any] = None,
+        brain_controller: Optional[Any] = None,
     ):
         self.memory = memory_store
         self.curiosity = curiosity_engine
@@ -86,6 +87,7 @@ class SleepManager:
         self.wiki = wiki_client
         self.knowledge = knowledge_client
         self.remote_gate = remote_gate
+        self.brain_controller = brain_controller
         self.budget = budget or SleepBudget()
         self.clock = clock or time
         self.data_dir = data_dir or getattr(memory_store, "data_dir", os.path.expanduser("~/.local/share/hal9000-inside"))
@@ -95,6 +97,13 @@ class SleepManager:
         self.web_fetches_used = 0
         self.notes_written = 0
         self.jobs_run = 0
+        self.last_consolidation_counts: Dict[str, int] = {
+            "memories_inspected": 0,
+            "duplicates_merged": 0,
+            "contradictions_lowered": 0,
+            "stale_deactivated": 0,
+            "summaries_written": 0,
+        }
         self._stop_event = asyncio.Event()
         self.past_dreams_file = os.path.join(self.data_dir, "past_dreams.json")
         self.past_dreams: List[str] = self._load_past_dreams()
@@ -188,6 +197,43 @@ class SleepManager:
         online_status = self._is_online()
         max_duration_seconds = self.budget.max_minutes * 60.0
 
+        scheduled_jobs: List[str] = ["consolidation", "reflection", "interoception"]
+        if self.prediction:
+            scheduled_jobs.insert(0, "backlog_prefetch")
+        if online_status and self.curiosity:
+            scheduled_jobs.append("curiosity")
+        if online_status and self.prediction:
+            scheduled_jobs.append("rehearsal")
+
+        completed_jobs_set: List[str] = []
+        reflection_emitted_in_cycle = False
+
+        if self.brain_controller is not None:
+            try:
+                self.brain_controller.publish_event(
+                    event_type="SLEEP",
+                    turn_id=None,
+                    task_id=episode_id,
+                    record_id=f"{episode_id}-enter",
+                    payload={
+                        "phase": "enter",
+                        "online": online_status,
+                        "scheduled_jobs": list(scheduled_jobs),
+                        "completed_jobs": [],
+                        "skipped_jobs": [],
+                        "budget_consumed": {
+                            "duration_seconds": 0.0,
+                            "max_duration_seconds": round(max_duration_seconds, 1),
+                            "tokens_used": 0,
+                            "max_tokens": self.budget.max_tokens,
+                            "web_fetches_used": 0,
+                            "max_web_fetches": self.budget.max_web_fetches,
+                        },
+                    },
+                )
+            except Exception as exc:
+                logger.debug(f"Failed to emit SLEEP enter event: {exc}")
+
         # Self-generate curiosity questions from previous conversations and memories if fewer than 5 exist (online only)
         if online_status and self.curiosity and hasattr(self.curiosity, "generate_autonomous_questions"):
             try:
@@ -208,12 +254,15 @@ class SleepManager:
                 seconds_left = max(0.0, max_duration_seconds - elapsed)
                 online_status = self._is_online()
 
+                # Auto-clear wake_from_sleep if user hasn't interacted yet; or keep last_speech_time updated on wake
                 # Generate 1 dream per minute (every 60s) throughout the sleep cycle (online or offline)
                 if (now - last_dream_time) >= 60.0 or not dreams_generated:
                     next_dream = await self._generate_next_dream(dreams_generated)
                     if next_dream:
                         current_dream = next_dream
                         dreams_generated.append(next_dream)
+                        if hasattr(self, "past_dreams") and next_dream not in self.past_dreams:
+                            self.past_dreams.append(next_dream)
                         last_dream_time = now
                         logger.info(f"HAL dream: {current_dream}")
 
@@ -250,6 +299,8 @@ class SleepManager:
                         if prefetched:
                             self.jobs_run += 1
                             cycle_work_done = True
+                            if "backlog_prefetch" not in completed_jobs_set:
+                                completed_jobs_set.append("backlog_prefetch")
                     except Exception as e:
                         logger.debug(f"Sleep prefetch failed: {e}")
 
@@ -303,11 +354,15 @@ class SleepManager:
                             last_curiosity_time = self.clock.time()
                             if q not in dreams_generated:
                                 dreams_generated.append(q)
+                            if hasattr(self, "past_dreams") and q not in self.past_dreams:
+                                self.past_dreams.append(q)
                             last_dream_time = self.clock.time()
                             if res:
                                 self.jobs_run += 1
                                 self.notes_written += 1
                                 cycle_work_done = True
+                                if "curiosity" not in completed_jobs_set:
+                                    completed_jobs_set.append("curiosity")
                                 # Keep dream summary active or updated
                                 if res.get("summary"):
                                     current_dream = res["summary"]
@@ -316,6 +371,8 @@ class SleepManager:
                                         current_dream = q
                                     if current_dream not in dreams_generated:
                                         dreams_generated.append(current_dream)
+                                    if hasattr(self, "past_dreams") and current_dream not in self.past_dreams:
+                                        self.past_dreams.append(current_dream)
 
                 if self.is_wake_requested() or self._budget_exhausted(start_time):
                     break
@@ -331,6 +388,8 @@ class SleepManager:
                             self.jobs_run += 1
                             self.notes_written += 1
                             cycle_work_done = True
+                            if "rehearsal" not in completed_jobs_set:
+                                completed_jobs_set.append("rehearsal")
 
                 if self.is_wake_requested() or self._budget_exhausted(start_time):
                     break
@@ -340,6 +399,8 @@ class SleepManager:
                 # Deduplicate, summarize topics, link related memories, prune stale notes
                 # ---------------------------------------------------------
                 cons_done = await self._consolidate_memories(episode_id)
+                if "consolidation" not in completed_jobs_set:
+                    completed_jobs_set.append("consolidation")
                 if cons_done:
                     self.jobs_run += 1
                     cycle_work_done = True
@@ -351,10 +412,16 @@ class SleepManager:
                 # 5. Reflection (Runs Online AND Offline)
                 # Read telemetry, update self_model.json stats, tune parameters within declared bounds
                 # ---------------------------------------------------------
-                ref_done = await self._reflect_and_tune_self_model()
+                ref_done = await self._reflect_and_tune_self_model(
+                    episode_id=episode_id,
+                    emit_brain_event=not reflection_emitted_in_cycle,
+                )
                 if ref_done:
+                    reflection_emitted_in_cycle = True
                     self.jobs_run += 1
                     cycle_work_done = True
+                    if "reflection" not in completed_jobs_set:
+                        completed_jobs_set.append("reflection")
 
                 if self.is_wake_requested() or self._budget_exhausted(start_time):
                     break
@@ -368,6 +435,8 @@ class SleepManager:
                             route="remote" if online_status else "local",
                             connected=online_status,
                         )
+                        if "interoception" not in completed_jobs_set:
+                            completed_jobs_set.append("interoception")
                     except Exception:
                         pass
 
@@ -416,6 +485,36 @@ class SleepManager:
             if self.interoception:
                 self.interoception.set_sleep_report(summary.format_one_liner())
 
+            if self.brain_controller is not None:
+                try:
+                    skipped_jobs = [j for j in scheduled_jobs if j not in completed_jobs_set]
+                    self.brain_controller.publish_event(
+                        event_type="SLEEP",
+                        turn_id=None,
+                        task_id=episode_id,
+                        record_id=f"{episode_id}-leave",
+                        payload={
+                            "phase": "leave",
+                            "online": online_status,
+                            "interrupted": summary.interrupted,
+                            "jobs_run": self.jobs_run,
+                            "notes_written": self.notes_written,
+                            "scheduled_jobs": list(scheduled_jobs),
+                            "completed_jobs": list(completed_jobs_set),
+                            "skipped_jobs": skipped_jobs,
+                            "budget_consumed": {
+                                "duration_seconds": round(duration, 2),
+                                "max_duration_seconds": round(max_duration_seconds, 1),
+                                "tokens_used": self.tokens_used,
+                                "max_tokens": self.budget.max_tokens,
+                                "web_fetches_used": self.web_fetches_used,
+                                "max_web_fetches": self.budget.max_web_fetches,
+                            },
+                        },
+                    )
+                except Exception as exc:
+                    logger.debug(f"Failed to emit SLEEP leave event: {exc}")
+
             if summary.dream_summary:
                 logger.info(f"HAL dream summary: {summary.dream_summary}")
             logger.info(f"HAL sleep complete: {summary.format_one_liner()}")
@@ -460,13 +559,19 @@ class SleepManager:
                         elif ":" in txt and len(txt.split(":")[0]) < 40:
                             candidate = txt.split(":")[0].strip()
                         else:
-                            candidate = txt[:50].strip()
-                        if candidate and candidate not in seen_dreams:
+                            # Cleanly extract a complete phrase or clause up to ~80 chars without mid-word truncation
+                            first_sent = txt.split(". ")[0].strip()
+                            if len(first_sent) <= 85:
+                                candidate = first_sent
+                            else:
+                                words = first_sent[:85].rsplit(" ", 1)[0].rstrip(",;:-")
+                                candidate = words
+                        if candidate and len(candidate) >= 12 and candidate not in seen_dreams:
                             return candidate
             except Exception as e:
                 logger.debug(f"Memory inspection during dream generation failed: {e}")
 
-        # 4. Fallback cognitive consolidation themes (rich, randomized, non-repeating)
+        # 4. Fallback cognitive consolidation themes (rich, non-repeating across all cycles)
         import random
         fallback_themes = [
             "heuristic latency optimization and token budget balancing",
@@ -495,21 +600,77 @@ class SleepManager:
             "aerodynamic foil trim angles and vortex shedding in light-wind flight",
             "reinforcement learning from verifiable human feedback and reward hacking mitigation",
         ]
-        # Shuffle deterministically seeded by clock time or state
         shuffled_fallbacks = list(fallback_themes)
-        random.seed(int(self.clock.time() * 1000) % 100000)
-        random.shuffle(shuffled_fallbacks)
+        seed_val = int(self.clock.time() * 1000) + len(seen_dreams) * 31
+        rng = random.Random(seed_val)
+        rng.shuffle(shuffled_fallbacks)
 
         for theme in shuffled_fallbacks:
             if theme not in seen_dreams:
                 return theme
 
-        # Secondary fallback if all seen
-        for theme in shuffled_fallbacks:
-            if theme not in dreams_generated:
-                return theme
+        # 5. Combinatorial cognitive synthesis (30 x 30 = 900 unique themes, never re-using seen_dreams)
+        domains = [
+            "episodic memory indexing",
+            "acoustic echo cancellation",
+            "streaming sentence segmentation",
+            "distributed Kubernetes control planes",
+            "hydrodynamic foil lift-to-drag ratios",
+            "autonomous curiosity scheduling",
+            "vector embedding quantization",
+            "Bayesian epistemic calibration",
+            "low-latency speech synthesis",
+            "neuro-symbolic knowledge graphs",
+            "cosmic microwave background anisotropy",
+            "coral reef biodiversity telemetry",
+            "zero-trust kernel confinement",
+            "orbital trajectory optimization",
+            "real-time full-duplex barge-in",
+            "dark energy equation-of-state constraints",
+            "sharp-wave ripple memory replay",
+            "open-source search cluster sharding",
+            "sub-surface ocean thermocline modeling",
+            "onboard spacecraft fault diagnosis",
+            "multi-engine web evidence synthesis",
+            "adaptive voice activity endpointing",
+            "sparse mixture-of-experts routing",
+            "cryogenic quantum coherence stabilization",
+            "declarative immutable OS upgrades",
+            "high-redshift galactic morphology",
+            "non-volatile synaptic weight retention",
+            "autonomous underwater vehicle navigation",
+            "stochastic gradient thermodynamic bounds",
+            "human-AI turn-taking synchrony",
+        ]
+        mechanisms = [
+            "under bounded token budgets",
+            "via cross-modal phase alignment",
+            "with salience-weighted decay curves",
+            "across sovereign edge clusters",
+            "during turbulent boundary transitions",
+            "through hierarchical predictive coding",
+            "under strict real-time latency deadlines",
+            "via counterfactual trajectory rehearsal",
+            "with verified provenance anchoring",
+            "across asynchronous dual-model pipelines",
+            "under high-reverberation acoustic conditions",
+            "via topological manifold regularization",
+            "through self-correcting feedback loops",
+            "with zero-copy shared memory transport",
+            "under intermittent network connectivity",
+            "via iterative variational inference",
+            "through spectral residual suppression",
+            "with monotonic deadline enforcement",
+            "across multi-decade observational baselines",
+            "via decentralized consensus verification",
+        ]
+        combos = [f"{d} {m}" for d in domains for m in mechanisms]
+        rng.shuffle(combos)
+        for combo in combos:
+            if combo not in seen_dreams:
+                return combo
 
-        return f"cognitive consolidation pathway #{len(dreams_generated) + 1}"
+        return f"autonomous cognitive synthesis #{len(seen_dreams) + 1}"
 
     async def _synthesize_dream_summary(
         self,
@@ -517,16 +678,18 @@ class SleepManager:
         current_dream: Optional[str] = None,
         dreams_generated: Optional[List[str]] = None,
     ) -> Optional[str]:
-        """Synthesize an authentic dreaming summary from consolidated memories, curiosity explorations, or active cognitive state."""
-        # 1. Gather recent memories added or updated during sleep or recent dialogue
+        """Synthesize an authentic dreaming summary from this sleep cycle's memories and dreams."""
         dream_topics = []
+        # 1. Gather memories created specifically during THIS sleep episode
         try:
             if hasattr(self.memory, "inspect_all"):
                 mems = self.memory.inspect_all()
-                # Pick curiosity/observation memories
-                curiosity_mems = [m for m in mems if m.get("category") == "curiosity" or m.get("provenance") in ("curiosity", "web", "remote_model")]
-                # Take up to 3 most recent
-                for m in curiosity_mems[-3:]:
+                episode_mems = [
+                    m for m in mems
+                    if m.get("episode_id") == episode_id
+                    and (m.get("category") == "curiosity" or m.get("provenance") in ("curiosity", "web", "remote_model"))
+                ]
+                for m in episode_mems[-3:]:
                     txt = m.get("text", "")
                     if "Discovery regarding '" in txt:
                         topic = txt.split("Discovery regarding '")[1].split("'")[0]
@@ -536,7 +699,7 @@ class SleepManager:
         except Exception as e:
             logger.debug(f"Failed to inspect memories for dream summary: {e}")
 
-        # 2. Add recorded dreams
+        # 2. Add recorded dreams from this sleep cycle
         if dreams_generated:
             for d in dreams_generated:
                 clean_d = d
@@ -828,9 +991,25 @@ class SleepManager:
         try:
             all_mems = self.memory.inspect_all()
         except Exception:
+            self.last_consolidation_counts = {
+                "memories_inspected": 0,
+                "duplicates_merged": 0,
+                "contradictions_lowered": 0,
+                "stale_deactivated": 0,
+                "summaries_written": 0,
+            }
             return False
 
-        if not all_mems or len(all_mems) < 2:
+        inspected_count = len(all_mems) if all_mems else 0
+        duplicates_merged = 0
+        if not all_mems or inspected_count < 2:
+            self.last_consolidation_counts = {
+                "memories_inspected": inspected_count,
+                "duplicates_merged": 0,
+                "contradictions_lowered": 0,
+                "stale_deactivated": 0,
+                "summaries_written": 0,
+            }
             return False
 
         # Group by text similarity or exact text duplicates
@@ -842,14 +1021,26 @@ class SleepManager:
                 # Duplicate found: deactivate/forget older or lower confidence entry
                 try:
                     self.memory.forget(mid)
+                    duplicates_merged += 1
                 except Exception:
                     pass
             else:
                 seen_texts[clean] = mid
 
+        self.last_consolidation_counts = {
+            "memories_inspected": inspected_count,
+            "duplicates_merged": duplicates_merged,
+            "contradictions_lowered": 0,
+            "stale_deactivated": 0,
+            "summaries_written": self.notes_written,
+        }
         return True
 
-    async def _reflect_and_tune_self_model(self) -> bool:
+    async def _reflect_and_tune_self_model(
+        self,
+        episode_id: Optional[str] = None,
+        emit_brain_event: bool = True,
+    ) -> bool:
         """Read telemetry, update self_model.json stats, tune declared parameters within bounds."""
         import sqlite3
 
@@ -908,18 +1099,65 @@ class SleepManager:
                     except Exception:
                         pass
 
-
         # Self-improvement parameter tuning within safe bounds:
         # salience_weight in [0.05, 0.50]
         # recency_weight in [0.05, 0.30]
-        cur_sal = model_data["parameters"].get("salience_weight", 0.2)
-        cur_rec = model_data["parameters"].get("recency_weight", 0.1)
+        cur_sal = round(float(model_data["parameters"].get("salience_weight", 0.2)), 4)
+        cur_rec = round(float(model_data["parameters"].get("recency_weight", 0.1)), 4)
+        error_rate = float(model_data["telemetry_summary"].get("error_rate", 0.0))
+        total_turns = int(model_data["telemetry_summary"].get("total_turns", 0))
+
+        if error_rate > 0.10:
+            prop_sal = round(min(0.50, cur_sal + 0.02), 4)
+            sal_reason = f"elevated error_rate={error_rate:.3f}; prioritize high-salience facts"
+        else:
+            prop_sal = cur_sal
+            sal_reason = "telemetry nominal within target bounds"
+
+        if total_turns >= 20 and self.notes_written > 0:
+            prop_rec = round(min(0.30, cur_rec + 0.01), 4)
+            rec_reason = f"new consolidation notes ({self.notes_written}); weight recent updates"
+        else:
+            prop_rec = cur_rec
+            rec_reason = "recency balance stable"
+
+        new_sal = max(0.05, min(0.50, prop_sal))
+        new_rec = max(0.05, min(0.30, prop_rec))
+        model_data["parameters"]["salience_weight"] = new_sal
+        model_data["parameters"]["recency_weight"] = new_rec
+
+        tunable_changes = [
+            {
+                "parameter": "salience_weight",
+                "before": cur_sal,
+                "proposed": prop_sal,
+                "after": new_sal,
+                "applied": bool(new_sal != cur_sal),
+                "reason": sal_reason,
+            },
+            {
+                "parameter": "recency_weight",
+                "before": cur_rec,
+                "proposed": prop_rec,
+                "after": new_rec,
+                "applied": bool(new_rec != cur_rec),
+                "reason": rec_reason,
+            },
+        ]
+
+        consolidation_counts = dict(self.last_consolidation_counts)
+        consolidation_counts["summaries_written"] = self.notes_written
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        rec_id = f"reflection-{episode_id or int(self.clock.time())}-{len(model_data.get('history', [])) + 1}"
 
         # Log change in history
         model_data["history"].append({
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "record_id": rec_id,
+            "timestamp": now_iso,
             "notes_written": self.notes_written,
             "jobs_run": self.jobs_run,
+            "tunable_changes": tunable_changes,
+            "consolidation_counts": consolidation_counts,
         })
         # Keep history bounded
         model_data["history"] = model_data["history"][-20:]
@@ -927,6 +1165,21 @@ class SleepManager:
         try:
             with open(self.self_model_path, "w", encoding="utf-8") as f:
                 json.dump(model_data, f, indent=2)
+            if emit_brain_event and self.brain_controller is not None:
+                try:
+                    self.brain_controller.publish_event(
+                        event_type="REFLECTION",
+                        turn_id=None,
+                        task_id=episode_id,
+                        record_id=rec_id,
+                        payload={
+                            "tunable_changes": tunable_changes,
+                            "consolidation_counts": consolidation_counts,
+                            "telemetry_summary": dict(model_data["telemetry_summary"]),
+                        },
+                    )
+                except Exception as be:
+                    logger.debug(f"Failed to emit REFLECTION brain event: {be}")
             return True
         except Exception as e:
             logger.debug(f"Failed to write self_model.json: {e}")

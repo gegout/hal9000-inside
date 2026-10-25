@@ -8,10 +8,13 @@ from dataclasses import dataclass, field
 import datetime
 import enum
 import logging
+import re
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+_URL_EXTRACT_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
 
 class TaskExecutionStatus(str, enum.Enum):
@@ -56,15 +59,140 @@ class PendingTask:
     limitations: Optional[str] = None
     created_at: str = field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
+    started_at_ns: Optional[int] = None
 
 
 class TaskLedger:
     """Thread-safe / async-compatible ledger tracking active and historical tasks."""
 
-    def __init__(self, memory_store: Optional[Any] = None):
+    def __init__(
+        self,
+        memory_store: Optional[Any] = None,
+        brain_controller: Optional[Any] = None,
+    ):
         self.memory_store = memory_store
+        self.brain_controller = brain_controller
         self._tasks: Dict[str, PendingTask] = {}
         self._active_task_id: Optional[str] = None
+        self._listeners: List[Callable[[str, PendingTask, Dict[str, Any]], None]] = []
+
+    def add_listener(self, listener: Callable[[str, PendingTask, Dict[str, Any]], None]):
+        """Register an observer callback `(event_kind, task, extra)`."""
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def _collect_task_sources_and_urls(self, task: PendingTask) -> Tuple[List[str], List[str], List[Dict[str, str]]]:
+        sources: List[str] = []
+        urls: List[str] = []
+        refs: List[Dict[str, str]] = []
+        for ev in task.evidence_records:
+            src_label = ev.tool_name
+            if isinstance(ev.arguments, dict) and ev.arguments.get("source"):
+                src_label = f"{ev.tool_name}:{ev.arguments.get('source')}"
+            if src_label and src_label not in sources:
+                sources.append(src_label)
+            for c in ev.citations:
+                if isinstance(c, str) and c.startswith(("http://", "https://")) and c not in urls:
+                    urls.append(c)
+            for match in _URL_EXTRACT_RE.findall(ev.output_summary or ""):
+                clean_m = match.rstrip(".,;:)")
+                if clean_m not in urls:
+                    urls.append(clean_m)
+            q_val = ""
+            if isinstance(ev.arguments, dict):
+                q_val = str(ev.arguments.get("query") or ev.arguments.get("identifier") or "")
+            refs.append({
+                "source": src_label,
+                "query": q_val,
+                "title": (ev.citations[0] if ev.citations else ev.status),
+                "status": ev.status,
+            })
+        return sources, urls, refs
+
+    def _emit_brain_search_event(self, phase: str, task: PendingTask, transition: str = ""):
+        for listener in list(self._listeners):
+            try:
+                listener(phase, task, {"transition": transition})
+            except Exception:
+                pass
+
+        if self.brain_controller is None:
+            return
+
+        sources, urls, refs = self._collect_task_sources_and_urls(task)
+        if not sources and task.required_tools:
+            sources = list(task.required_tools)
+
+        dur_ms: Optional[float] = None
+        if task.started_at_ns is not None:
+            dur_ms = max(0.0, (time.monotonic_ns() - task.started_at_ns) / 1_000_000.0)
+
+        ev_count = len(task.evidence_records)
+        if phase == "start":
+            progress_desc = f"started search ({len(task.required_tools)} tool(s) planned)"
+        elif phase == "progress":
+            last_ev = task.evidence_records[-1] if task.evidence_records else None
+            last_info = f"{last_ev.tool_name} -> {last_ev.status}" if last_ev else "checking source"
+            progress_desc = f"{ev_count} step(s) checked; latest: {last_info}"
+        elif phase == "cancelled":
+            progress_desc = task.limitations or f"search cancelled after {ev_count} step(s)"
+        elif phase == "failed":
+            progress_desc = task.limitations or f"search failed after {ev_count} step(s)"
+        elif phase == "partial":
+            progress_desc = f"completed with partial evidence ({ev_count} step(s))"
+        else:
+            progress_desc = f"completed ({ev_count} step(s))"
+
+        rec_id = f"{task.task_id}:{phase}:{ev_count}"
+        self.brain_controller.publish_event(
+            event_type="DEEP_SEARCH",
+            turn_id=task.originating_turn_id,
+            task_id=task.task_id,
+            record_id=rec_id,
+            payload={
+                "objective": task.originating_request or task.topic,
+                "topic": task.topic,
+                "phase": phase,
+                "status": task.execution_status.value,
+                "progress": progress_desc,
+                "sources_checked": sources,
+                "evidence_count": ev_count,
+                "required_tools": list(task.required_tools),
+                "transition": transition or f"->{phase}",
+                "duration_ms": dur_ms,
+            },
+        )
+
+        # On terminal search state, also emit canonical FINDINGS block from stored PendingTask record
+        if phase in ("completed", "partial", "failed", "cancelled"):
+            results_text = task.synthesized_findings
+            if not results_text:
+                if phase == "cancelled":
+                    results_text = "Search cancelled before synthesis."
+                elif phase == "failed":
+                    results_text = "No verified findings (search failed)."
+                else:
+                    summaries = [
+                        e.output_summary for e in task.evidence_records if e.status == "success" and e.output_summary
+                    ]
+                    results_text = summaries[0][:240] if summaries else "Completed with zero matching records."
+            unresolved_text = task.limitations or ("none" if phase == "completed" else f"status={phase}")
+            self.brain_controller.publish_event(
+                event_type="FINDINGS",
+                turn_id=task.originating_turn_id,
+                task_id=task.task_id,
+                record_id=f"{task.task_id}:findings",
+                payload={
+                    "status": phase,
+                    "execution_status": task.execution_status.value,
+                    "delivery_status": task.delivery_status.value,
+                    "results": results_text,
+                    "evidence_urls": urls,
+                    "unresolved": unresolved_text,
+                    "evidence_refs": refs,
+                    "duration_ms": dur_ms,
+                },
+            )
 
     def create_task(
         self,
@@ -103,8 +231,11 @@ class TaskLedger:
         """Mark task execution as running."""
         t = self.get_task(task_id)
         if t:
+            prev = t.execution_status.value
             t.execution_status = TaskExecutionStatus.RUNNING
+            t.started_at_ns = time.monotonic_ns()
             t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            self._emit_brain_search_event("start", t, transition=f"{prev}->running")
 
     def add_evidence(
         self,
@@ -152,8 +283,12 @@ class TaskLedger:
                         citations.append(str(output["url"]))
                     if "title" in output:
                         citations.append(str(output["title"]))
+                    if isinstance(output.get("results"), list):
+                        for item in output["results"][:5]:
+                            if isinstance(item, dict) and "url" in item:
+                                citations.append(str(item["url"]))
                 elif isinstance(output, list):
-                    for item in output[:3]:
+                    for item in output[:5]:
                         if isinstance(item, dict) and "url" in item:
                             citations.append(str(item["url"]))
 
@@ -166,6 +301,7 @@ class TaskLedger:
         )
         t.evidence_records.append(evidence)
         t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self._emit_brain_search_event("progress", t, transition=f"running:{tool_name}:{status}")
 
     def complete_task(
         self,
@@ -179,6 +315,7 @@ class TaskLedger:
         if not t:
             return
 
+        prev = t.execution_status.value
         if status:
             t.execution_status = status
         else:
@@ -198,6 +335,16 @@ class TaskLedger:
         if limitations:
             t.limitations = limitations
         t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        phase_map = {
+            TaskExecutionStatus.SUCCEEDED: "completed",
+            TaskExecutionStatus.PARTIAL: "partial",
+            TaskExecutionStatus.PARTIALLY_SUCCEEDED: "partial",
+            TaskExecutionStatus.FAILED: "failed",
+            TaskExecutionStatus.CANCELLED: "cancelled",
+        }
+        term_phase = phase_map.get(t.execution_status, "completed")
+        self._emit_brain_search_event(term_phase, t, transition=f"{prev}->{t.execution_status.value}")
 
     def describe_truthful_status(self, task_id: Optional[str] = None) -> str:
         """Return a strictly truthful, evidence-grounded status summary for 'Did you research it?' / 'Give me the answer'."""
@@ -244,20 +391,53 @@ class TaskLedger:
             t.delivery_status = status
             t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
+    def mark_delivered(self, task_id: str, spoken_text: Optional[str] = None):
+        """Convenience helper to mark a task as delivered (and optionally record spoken findings)."""
+        t = self.get_task(task_id)
+        if t:
+            if spoken_text and not t.synthesized_findings:
+                t.synthesized_findings = spoken_text
+            t.delivery_status = TaskDeliveryStatus.DELIVERED
+            t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    def fail_task(self, task_id: str, reason: str):
+        """Mark a task as failed with an explicit reason."""
+        self.complete_task(
+            task_id,
+            limitations=reason,
+            status=TaskExecutionStatus.FAILED,
+        )
+
+    def cancel_task(self, task_id: str, reason: Optional[str] = None):
+        """Mark a specific task as cancelled with an optional reason."""
+        t = self.get_task(task_id)
+        if not t:
+            return
+        prev = t.execution_status.value
+        t.execution_status = TaskExecutionStatus.CANCELLED
+        if reason:
+            t.limitations = reason
+        t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self._emit_brain_search_event("cancelled", t, transition=f"{prev}->cancelled")
+
     def cancel_active(self, reason: Optional[str] = None):
         """Cancel current pending work on user interruption."""
         if self._active_task_id:
             t = self.get_task(self._active_task_id)
             if t and t.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING):
+                prev = t.execution_status.value
                 t.execution_status = TaskExecutionStatus.CANCELLED
                 if reason:
                     t.limitations = reason
                 t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            elif t and t.delivery_status == TaskDeliveryStatus.NOT_DELIVERED:
+                self._emit_brain_search_event("cancelled", t, transition=f"{prev}->cancelled")
+            elif t and t.delivery_status == TaskDeliveryStatus.NOT_DELIVERED and t.execution_status != TaskExecutionStatus.CANCELLED:
+                prev = t.execution_status.value
                 t.execution_status = TaskExecutionStatus.CANCELLED
                 if reason:
                     t.limitations = reason
                 t.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                self._emit_brain_search_event("cancelled", t, transition=f"{prev}->cancelled")
 
     def get_undelivered_tasks(self) -> List[PendingTask]:
         """Return all non-cancelled tasks that have not yet been delivered."""
@@ -294,7 +474,11 @@ class TaskLedger:
         if any(re.search(p, clean) for p in cancel_patterns):
             target = self.resolve_task_for_inquiry(utterance)
             if target and target.delivery_status != TaskDeliveryStatus.DELIVERED:
+                prev = target.execution_status.value
                 target.execution_status = TaskExecutionStatus.CANCELLED
+                if not target.limitations:
+                    target.limitations = "Cancelled by user topic change or request."
                 target.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                self._emit_brain_search_event("cancelled", target, transition=f"{prev}->cancelled")
                 return target
         return None

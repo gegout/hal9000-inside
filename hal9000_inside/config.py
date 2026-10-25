@@ -32,6 +32,8 @@ DEFAULT_CONFIG_TOML = """# =====================================================
 auto_mode = true                  # Auto conversation mode with continuous voice detection (false = push-to-talk)
 push_to_talk = false              # Explicit push-to-talk key trigger mode
 barge_in = "auto"                 # Hands-free interruption mode: "auto" | "on" | "off"
+brain_view = "compact"            # Brain activity stdout view: "compact" | "full" | "off"
+brain_log = ""                    # Optional append-only JSONL log path for brain activity events
 local_engine = "auto"             # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
 capture_device = ""               # ALSA capture device name (e.g. "hw:CARD=Talk,DEV=0" or "" for system default)
 playback_device = ""              # ALSA playback device name ("" for system default)
@@ -158,7 +160,7 @@ stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 da
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
 concurrency = 4                   # Concurrency limit for simultaneous requests
-user_agent = "HAL9000-Inside/0.6.1 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
+user_agent = "HAL9000-Inside/0.6.2 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
 """
 
 

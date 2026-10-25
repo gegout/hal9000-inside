@@ -75,7 +75,11 @@ from hal9000_inside.tts import (
     TurnDeliveryReport,
     TurnStageTimings,
 )
-from hal9000_inside.ui import TerminalUI
+from hal9000_inside.ui import (
+    BrainActivityController,
+    BrainJsonlLogger,
+    TerminalUI,
+)
 from myna.core import AudioFormat, PcmChunk, SessionConfig, TranscriptionDone
 from myna.testbed.parakeet import ParakeetAdapter
 from hal9000_inside.llm.intent import classify_turn_intent
@@ -127,6 +131,8 @@ class Hal9000Assistant:
         system_prompt_path: Optional[str] = None,
         system_prompt: Optional[str] = None,
         barge_in_mode: Optional[str] = None,
+        brain_view: Optional[str] = None,
+        brain_log: Optional[str] = None,
         retrieval_deadline_ms: Optional[float] = None,
         second_thought_grace_seconds: Optional[float] = None,
         config: Optional[Dict[str, Any]] = None,
@@ -179,7 +185,29 @@ class Hal9000Assistant:
         else:
             self.local_engine = str(cfg_llm.get("local_engine", "auto") or "auto")
 
-        self.ui = TerminalUI()
+        eff_brain_view = str(
+            brain_view
+            if brain_view is not None
+            else (cfg_cli.get("brain_view", "compact") or "compact")
+        ).strip().lower()
+        if eff_brain_view not in ("compact", "full", "off"):
+            eff_brain_view = "compact"
+        eff_brain_log = (
+            brain_log
+            if brain_log is not None
+            else (cfg_cli.get("brain_log") or None)
+        )
+        self.brain_view = eff_brain_view
+        self.brain_log_path = str(eff_brain_log).strip() if eff_brain_log else None
+        self.ui = TerminalUI(brain_view_mode=self.brain_view)
+        self.brain_jsonl_logger: Optional[BrainJsonlLogger] = (
+            BrainJsonlLogger(self.brain_log_path) if self.brain_log_path else None
+        )
+        self.brain_controller = BrainActivityController(
+            view_mode=self.brain_view,
+            jsonl_logger=self.brain_jsonl_logger,
+            display_sink=self.ui.enqueue_brain_event,
+        )
         
         # Audio controller & mode
         eff_auto_mode = auto_mode if auto_mode is not None else cfg_cli.get("auto_mode", True)
@@ -286,6 +314,17 @@ class Hal9000Assistant:
                     first_audio_deadline_seconds=eff_remote_deadline,
                 )
 
+        # Register any loaded API keys with the brain controller so they are always redacted
+        for candidate_client in (
+            self.llm,
+            getattr(self.router, "remote_client", None),
+            getattr(self.router, "local_client", None),
+        ):
+            if candidate_client is not None:
+                cand_key = getattr(candidate_client, "api_key", None)
+                if isinstance(cand_key, str) and cand_key.strip():
+                    self.brain_controller.register_secret(cand_key)
+
         # Conversational memory & Embedder
         data_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
         if memory is not None:
@@ -373,7 +412,7 @@ class Hal9000Assistant:
         elif hasattr(self.playback, "reference_callback") and getattr(self.playback, "reference_callback", None) is None:
             self.playback.reference_callback = self.barge_in_detector.feed_reference_pcm
 
-        self.task_ledger = TaskLedger()
+        self.task_ledger = TaskLedger(brain_controller=self.brain_controller)
         self.speech_queue = OrderedSpeechQueue(
             tts=self.tts,
             play_pcm_fn=lambda c: self.playback.play_pcm(c),
@@ -395,7 +434,10 @@ class Hal9000Assistant:
         self._turn_sequence: int = 0
 
         # Stage 4: Two bounded context summaries (local_context and remote_context, <= 64 tokens each)
-        self.context_manager = ContextSummaryManager(memory_store=self.memory)
+        self.context_manager = ContextSummaryManager(
+            memory_store=self.memory,
+            brain_controller=self.brain_controller,
+        )
 
         # Stage 6: Single-flight 30-second remote call gate shared across active turns and sleep mode
         min_remote_interval = float(cfg_llm.get("remote_min_interval_seconds", 30.0))
@@ -460,6 +502,7 @@ class Hal9000Assistant:
             on_speak_pending_work=self._speak_pending_work_delivery,
             is_safe_boundary_fn=self._is_safe_conversational_boundary,
             silence_grace_seconds=self.second_thought_grace_seconds,
+            brain_controller=self.brain_controller,
         )
         self.attention = AttentionTracker()
         self.prediction = PredictionEngine(memory_store=self.memory)
@@ -484,6 +527,7 @@ class Hal9000Assistant:
             wiki_client=self.wiki,
             knowledge_client=self.knowledge,
             remote_gate=self.remote_gate,
+            brain_controller=self.brain_controller,
         )
         self.is_sleeping = False
         self._sleep_task: Optional[asyncio.Task] = None
@@ -917,6 +961,11 @@ class Hal9000Assistant:
                     self.memory.close()
             except Exception:
                 pass
+            try:
+                if hasattr(self, "brain_controller") and self.brain_controller is not None:
+                    self.brain_controller.close()
+            except Exception:
+                pass
             self.ui.restore()
 
     def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
@@ -997,6 +1046,11 @@ class Hal9000Assistant:
         try:
             if hasattr(self, "memory") and hasattr(self.memory, "close"):
                 self.memory.close()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "brain_controller") and self.brain_controller is not None:
+                self.brain_controller.close()
         except Exception:
             pass
         try:
@@ -1754,6 +1808,18 @@ class Hal9000Assistant:
                     "knowledge_search", "knowledge_fetch",
                 }
                 has_search = any(tc.get("function", {}).get("name") in search_tool_names for tc in tool_calls)
+                if has_search and current_task is None:
+                    req_tools = [
+                        tc.get("function", {}).get("name")
+                        for tc in tool_calls
+                        if tc.get("function", {}).get("name")
+                    ]
+                    current_task = self.task_ledger.create_task(
+                        originating_turn_id=user_turn_id,
+                        originating_request=user_text,
+                        topic=turn_context.active_topic or user_text[:80],
+                        required_tools=req_tools or ["web_search_wikipedia"],
+                    )
                 if has_search and not self._cancel_current and not self.is_sleeping and tool_iterations == 1:
                     # Select acknowledgment phrase modulated by HAL's mood and connection state
                     if current_mood == "defensive":
@@ -1861,9 +1927,6 @@ class Hal9000Assistant:
                         resp_msg["content"] = None
 
             # Determine final textual response
-            if current_task and not use_local_smollm3_primary:
-                self.task_ledger.complete_task(current_task.task_id, findings=hal_reply if hal_reply else None)
-
             if isinstance(resp_msg, dict):
                 content = resp_msg.get("content")
                 if content is not None and str(content).strip():
@@ -1895,6 +1958,20 @@ class Hal9000Assistant:
             else:
                 dave_tag = ", Dave" if current_mood != "nominal" else ""
                 hal_reply = str(resp_msg).strip() if resp_msg is not None and str(resp_msg).strip() else f"I have completed the requested operation{dave_tag}."
+
+            if current_task and not use_local_smollm3_primary:
+                if current_task.execution_status == TaskExecutionStatus.FAILED:
+                    self.task_ledger.fail_task(
+                        current_task.task_id,
+                        reason=current_task.limitations or "Tool execution failed.",
+                    )
+                else:
+                    self.task_ledger.complete_task(
+                        current_task.task_id,
+                        findings=hal_reply if hal_reply else None,
+                    )
+                if hal_reply:
+                    self.task_ledger.mark_delivered(current_task.task_id, spoken_text=hal_reply)
 
             # Strip any residual tool_code or python execution snippets if leaked into reply
             if "tool_code" in hal_reply or "default_api." in hal_reply:
@@ -2462,8 +2539,13 @@ class Hal9000Assistant:
                     self.playback.stop()
                     self.audio_ctrl.notify_playback_stopped()
                     self._toggle_sleep_event.set()
+                elif ch in ('b', 'B'):  # Cycle brain view mode (compact -> full -> off)
+                    if not self.ui.is_text_input_active():
+                        new_mode = self.brain_controller.cycle_view_mode()
+                        self.brain_view = new_mode
+                        self.ui.set_brain_view_mode(new_mode)
                 elif self.is_sleeping:
-                    # While asleep, ignore all other keys except Q and S
+                    # While asleep, ignore all other keys except Q, S, and B
                     continue
                 elif ch in ('c', 'C'):  # Cancel
                     self._cancel_current = True
