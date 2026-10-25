@@ -61,6 +61,34 @@ class PendingTask:
     updated_at: str = field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
     started_at_ns: Optional[int] = None
 
+    def to_dict(self) -> Dict[str, Any]:
+        urls: List[str] = []
+        for ev in self.evidence_records:
+            for c in ev.citations:
+                if isinstance(c, str) and c.startswith(("http://", "https://")) and c not in urls:
+                    urls.append(c)
+            for match in _URL_EXTRACT_RE.findall(ev.output_summary or ""):
+                clean_m = match.rstrip(".,;:)")
+                if clean_m not in urls:
+                    urls.append(clean_m)
+        return {
+            "task_id": self.task_id,
+            "task_type": "research",
+            "originating_turn_id": self.originating_turn_id,
+            "originating_request": self.originating_request,
+            "topic": self.topic,
+            "required_tools": list(self.required_tools),
+            "status": self.execution_status.value,
+            "execution_status": self.execution_status.value,
+            "delivery_status": self.delivery_status.value,
+            "findings_summary": self.synthesized_findings or "",
+            "error_reason": self.limitations or "",
+            "evidence_urls": urls,
+            "evidence_count": len(self.evidence_records),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
 
 class TaskLedger:
     """Thread-safe / async-compatible ledger tracking active and historical tasks."""
@@ -327,6 +355,10 @@ class TaskLedger:
                 t.execution_status = TaskExecutionStatus.PARTIAL
             elif any(e.status in ("empty_match", "no_matches") for e in t.evidence_records):
                 t.execution_status = TaskExecutionStatus.SUCCEEDED  # Valid empty search
+                if not limitations:
+                    limitations = "Queried sources returned zero matching records."
+                if not findings:
+                    findings = "Query completed with zero matching records in available sources."
             else:
                 t.execution_status = TaskExecutionStatus.FAILED
 
@@ -451,12 +483,40 @@ class TaskLedger:
     def resolve_task_for_inquiry(self, utterance: str = "") -> Optional[PendingTask]:
         """Find the best matching pending or completed task for a user follow-up ('did you find it?')."""
         clean = (utterance or "").lower()
-        # First check if any task topic is explicitly mentioned
-        for t in reversed(list(self._tasks.values())):
+        tasks_rev = list(reversed(list(self._tasks.values())))
+
+        # 1. First check if any task topic is explicitly mentioned in the user utterance
+        for t in tasks_rev:
             if t.topic and t.topic.lower() in clean:
                 return t
-        # Next prefer any undelivered non-cancelled task
-        for t in reversed(list(self._tasks.values())):
+
+        # 2. Check if any distinctive keyword from originating_request is mentioned in the utterance
+        u_words = {
+            w
+            for w in re.findall(r"[a-z0-9_\-]{3,}", clean)
+            if w
+            not in {
+                "what", "did", "you", "find", "earlier", "about", "the", "that", "search",
+                "research", "status", "right", "now", "have", "any", "update", "completed",
+                "finished", "check", "for", "with", "from", "into", "your", "answer", "results",
+            }
+        }
+        if u_words:
+            for t in tasks_rev:
+                req_low = (t.originating_request or "").lower()
+                if any(w in req_low for w in u_words):
+                    return t
+
+        # 3. Prefer the most recent task that actually gathered evidence or is still running/planned
+        for t in tasks_rev:
+            if t.execution_status != TaskExecutionStatus.CANCELLED and (
+                any(e.status == "success" for e in t.evidence_records)
+                or t.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING)
+            ):
+                return t
+
+        # 4. Next prefer any undelivered non-cancelled task
+        for t in tasks_rev:
             if t.execution_status != TaskExecutionStatus.CANCELLED and t.delivery_status != TaskDeliveryStatus.DELIVERED:
                 return t
         return self.get_active_task()
@@ -468,7 +528,7 @@ class TaskLedger:
         if not clean:
             return None
         cancel_patterns = (
-            r"\b(?:never\s*mind|forget\s+(?:about\s+)?(?:that|it|the\s+search|the\s+research)|cancel\s+(?:that|the\s+search|the\s+research|it)|stop\s+searching|don't\s+bother|do\s+not\s+bother|skip\s+(?:that|it)|drop\s+(?:that|it))\b",
+            r"\b(?:never\s*mind|forget\s+(?:about\s+)?(?:that|it|the\s+search|the\s+research)|cancel\s+(?:that|the\s+[a-z0-9_\-\s]{0,25}?search|the\s+[a-z0-9_\-\s]{0,25}?research|it)|stop\s+searching|don't\s+bother|do\s+not\s+bother|skip\s+(?:that|it)|drop\s+(?:that|it))\b",
             r"\b(?:let's\s+change\s+the\s+subject|change\s+topic|moving\s+on\s+from\s+that|ignore\s+my\s+previous\s+question)\b",
         )
         if any(re.search(p, clean) for p in cancel_patterns):
@@ -482,3 +542,47 @@ class TaskLedger:
                 self._emit_brain_search_event("cancelled", target, transition=f"{prev}->cancelled")
                 return target
         return None
+
+    def check_utterance_revises_task(self, utterance: str) -> Optional[PendingTask]:
+        """Detect if a user utterance revises a running or undelivered search task."""
+        clean = (utterance or "").strip().lower()
+        if not clean:
+            return None
+        revise_patterns = (
+            r"\b(?:revise\s+(?:that|the)\s+(?:search|research)|change\s+(?:that|the)\s+(?:search|research)\s+to|update\s+(?:that|the)\s+(?:search|research)\s+to|instead\s+of\s+searching\s+for|search\s+instead\s+for|instead\s*,?\s*search\s+for|instead\s*,?\s*research)\b",
+        )
+        if any(re.search(p, clean) for p in revise_patterns):
+            target = self.resolve_task_for_inquiry(utterance)
+            if target and target.execution_status != TaskExecutionStatus.CANCELLED:
+                prev = target.execution_status.value
+                target.execution_status = TaskExecutionStatus.CANCELLED
+                target.limitations = "Superseded by user search revision."
+                target.updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                self._emit_brain_search_event("cancelled", target, transition=f"{prev}->cancelled")
+                return target
+        return None
+
+    def get_last_cancelled_or_interrupted_task(self) -> Optional[PendingTask]:
+        """Return the earliest or most relevant cancelled task when the user asks to resume an original investigation."""
+        cancelled = [
+            t for t in self._tasks.values()
+            if t.execution_status == TaskExecutionStatus.CANCELLED
+        ]
+        if cancelled:
+            return cancelled[0]
+        return None
+
+    def get_active_tasks(self) -> List[PendingTask]:
+        """Return all tasks currently planned or running."""
+        return [
+            t
+            for t in self._tasks.values()
+            if t.execution_status in (TaskExecutionStatus.PLANNED, TaskExecutionStatus.RUNNING)
+        ]
+
+    def list_tasks(self, limit: int = 50) -> List[PendingTask]:
+        """Return recent tasks in chronological order."""
+        tasks = list(self._tasks.values())
+        if limit and limit > 0:
+            return tasks[-limit:]
+        return tasks

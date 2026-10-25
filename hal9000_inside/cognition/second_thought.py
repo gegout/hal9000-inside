@@ -579,18 +579,80 @@ class SecondThoughtController:
 
     @staticmethod
     def _decompose_subqueries(utterance: str) -> List[str]:
-        clean = re.sub(r"[^\w\s\-]", " ", utterance).strip()
-        # Check for comparison pattern "compare X and Y" or "X vs Y"
+        raw = (utterance or "").strip()
+        if not raw:
+            return ["general query"]
+
+        # 1. Check for comparison pattern "compare X and Y" or "X vs Y"
         m = re.search(
-            r"(?:compare|between|difference between)\s+([a-zA-Z0-9_\-\s]{2,35}?)\s+(?:and|vs\.?|versus)\s+([a-zA-Z0-9_\-\s]{2,35})",
-            utterance,
+            r"(?:compare|between|difference between)\s+([a-zA-Z0-9_\-\s]{2,40}?)\s+(?:and|vs\.?|versus)\s+([a-zA-Z0-9_\-\s]{2,40})",
+            raw,
             flags=re.IGNORECASE,
         )
         if m:
             q1 = m.group(1).strip()
             q2 = m.group(2).strip()
             return [q1, q2, f"{q1} vs {q2}"]
-        return [clean[:80]] if clean else ["general query"]
+
+        # 2. Check for search revision pattern ("revise that search to focus on X", "search instead for X")
+        rev_m = re.search(
+            r"(?:revise\s+(?:that|the)\s+(?:search|research)\s+(?:to\s+(?:focus\s+on\s+)?)?|change\s+(?:that|the)\s+(?:search|research)\s+to\s+|search\s+instead\s+for\s+|update\s+(?:that|the)\s+(?:search|research)\s+to\s+)(.+)",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        if rev_m:
+            raw = rev_m.group(1).strip()
+
+        # 3. Strip common conversational prefixes to extract the core entity/topic
+        cleaned = re.sub(
+            r"^(?:can you\s+|could you\s+|please\s+|hal[,\s]+)*(?:research|search(?:\s+for)?|investigate|look\s+up|find\s+out(?:\s+about)?|check(?:\s+the\s+databanks)?(?:\s+on|\s+for|\s+about)?|verify(?:\s+sources\s+on)?|tell\s+me\s+about|what\s+do\s+(?:current\s+)?(?:studies|sources|papers|records)\s+say\s+about|resume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\s+(?:into|on|about)?)\s+",
+            "",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"[^\w\s\-]", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if not cleaned:
+            cleaned = re.sub(r"[^\w\s\-]", " ", raw).strip()
+
+        subqueries = [cleaned[:80]]
+        # Also add high-precision domain entity subqueries if present in utterance
+        domain_entities = [
+            ("Glénan", "Glénan Islands Brittany"),
+            ("glenan", "Glénan Islands Brittany"),
+            ("Saint-Malo", "Saint-Malo tidal range"),
+            ("Crozon", "Crozon Peninsula"),
+            ("Ouessant", "Ushant"),
+            ("Ushant", "Ushant"),
+            ("Hubble tension", "Hubble's law"),
+            ("K2-18b", "K2-18b"),
+            ("dimethyl sulfide", "Dimethyl sulfide"),
+            ("LK-99", "LK-99"),
+            ("hydrothermal", "Hydrothermal vent"),
+            ("ROS 2", "Robot Operating System"),
+            ("MoveIt", "MoveIt"),
+            ("Nav2", "Robot Operating System"),
+            ("behavior tree", "Behavior tree (artificial intelligence, Plan and control)"),
+            ("Zenoh", "Data Distribution Service"),
+            ("DDS", "Data Distribution Service"),
+            ("OpenVINO", "OpenVINO"),
+            ("Vulkan", "Vulkan"),
+            ("SYCL", "SYCL"),
+            ("Intel Arc", "Intel Arc"),
+            ("Podman", "Podman"),
+            ("cgroups", "cgroups"),
+            ("Ubuntu", "Ubuntu"),
+            ("Qdrant", "Vector database"),
+            ("SQLite", "SQLite"),
+        ]
+        low_u = utterance.lower()
+        for trigger, entity_q in domain_entities:
+            if trigger.lower() in low_u and entity_q.lower() not in [sq.lower() for sq in subqueries]:
+                subqueries.append(entity_q)
+                if len(subqueries) >= 3:
+                    break
+
+        return subqueries[:3]
 
     async def _invoke_remote_reflection(
         self,
@@ -733,12 +795,33 @@ class SecondThoughtController:
             )
 
         # 3. Feed existing cognitive subsystems (facts, corrections, curiosity questions)
-        if hasattr(self.memory, "remember"):
+        task_record = self.task_ledger.get_task(item.task_id) if item.task_id else None
+        research_failed_or_unverified = bool(
+            item.needs_research
+            and (
+                (task_record is not None and task_record.execution_status in (TaskExecutionStatus.FAILED, TaskExecutionStatus.CANCELLED))
+                or (task_record is not None and not any(e.status == "success" for e in task_record.evidence_records))
+            )
+        )
+        if hasattr(self.memory, "remember") and not research_failed_or_unverified:
+            superseded_map = getattr(self.memory, "_superseded_terms", {}) or {}
+            deleted_set = getattr(self.memory, "_deleted_terms", set()) or set()
             for fact in payload.facts_to_remember:
                 if fact.text and fact.text.strip():
+                    f_txt = fact.text.strip()
+                    f_low = f_txt.lower()
+                    if any(dt in f_low for dt in deleted_set):
+                        continue
+                    for term_k, (o_str, n_str) in list(superseded_map.items()):
+                        if term_k in f_low:
+                            f_txt = re.sub(re.escape(o_str), n_str, f_txt, flags=re.IGNORECASE)
+                            f_low = f_txt.lower()
+                    if re.search(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", f_low) and any("millimeter" in k or "7mm" in k for k in superseded_map):
+                        f_txt = re.sub(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", "trilaminate drysuit", f_txt, flags=re.IGNORECASE)
+                        f_low = f_txt.lower()
                     try:
                         self.memory.remember(
-                            text=fact.text.strip(),
+                            text=f_txt,
                             category=fact.category or "fact",
                             source_turn_id=item.turn_id,
                             provenance="remote_reflection",

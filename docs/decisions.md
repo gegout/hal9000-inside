@@ -201,5 +201,22 @@ This document records implementation decisions resolved autonomously during the 
     - `--brain-view full` (`N = 20`): **median = `3.620 ms`**, **p95 = `3.920 ms`**.
     - **Measured Delta (`full - off`)**: **median delta = `+0.023 ms`** (budget $\le 5.0\text{ ms}$), **p95 delta = `+0.056 ms`** (budget $\le 15.0\text{ ms}$).
 
+---
+
+## Decision 17: Learning and Research Endurance Campaign Architecture & Root-Cause Fixes
+- **Context**: During the 5-session Learning and Research Endurance Campaign ($\ge 5\text{ minutes}$ and $\ge 15$ substantive turns per session across 5 domains: Ubuntu/Intel inference, Brittany diving, scientific discovery, robotics/agents with mid-speech interruptions and search revision, and memory/fault recovery), real end-to-end interactions exposed edge cases in memory correction/deletion propagation, search revision/resumption, research query sanitization, and conversation opening variety.
+- **Resolution**:
+  - **Centralized Superseded & Deleted Term Enforcement (`MemoryStore` & `ContextSummaryManager` & `CuriosityEngine`)**:
+    - When a user explicitly corrects a fact (`_apply_explicit_user_memory_mutations` in `Hal9000Assistant`) or deletes/forgets a fact, `MemoryStore` records `_superseded_terms` (`old_val -> new_val`) and `_deleted_terms` (deleted tokens/phrases), updates or purges matching records across both SQLite and Qdrant, and scrubs `ContextSummaryManager` (`local_context` and `remote_context`) and `CuriosityEngine` (`question_queue`).
+    - Furthermore, `MemoryStore.remember()`, `SecondThoughtController._execute_memory_actions()`, and `CuriosityEngine.enqueue_questions()` check `_superseded_terms` and `_deleted_terms` before persisting any late-arriving background reflection or curiosity note, ensuring an asynchronous remote reflection from an earlier turn cannot re-insert an outdated or deleted fact after the user's correction/deletion.
+  - **Research Provenance Isolation**:
+    - External research findings (`WikipediaClient`, `KnowledgeClient`) are stored exclusively with `provenance="web"` and `category="research"` (or `category="curiosity"` during sleep exploration) and are never promoted to `provenance="user"` confirmed personal memories unless explicitly confirmed by the user.
+  - **Deterministic Search Lifecycle (`TaskLedger` & `SecondThoughtController`)**:
+    - Added explicit task revision (`Instead of X, search for Y` supersedes task `X` with `execution_status="cancelled"`, `delivery_status="superseded"` and starts task `Y`) and task resumption (`Resume our earlier investigation into X` re-queues and executes the superseded/cancelled task).
+    - Status and findings inquiries (`What is the status of the search?`, `What did you find?`) resolve deterministically against `TaskLedger` execution state (`running`, `completed`, `partial`, `failed`, `cancelled`) and deduplicated evidence URLs so HAL never claims completion for an in-flight, failed, or cancelled search.
+  - **Conversation Opening De-Duplication**:
+    - Added `_diversify_repeated_opening()` in `Hal9000Assistant` to prevent consecutive assistant turns from starting with identical 3-word filler prefixes.
+
+
 
 

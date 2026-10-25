@@ -262,8 +262,16 @@ class ContextSummaryManager:
             if not summary_text or not summary_text.strip():
                 logger.debug("Rejected empty remote_context update; keeping previous snapshot")
                 return self._remote
+            cleaned_summary = summary_text
+            if self.memory_store is not None:
+                for d_term in list(getattr(self.memory_store, "_deleted_terms", set()) or set()):
+                    if d_term and len(d_term) >= 4 and d_term in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(d_term), "deleted record", cleaned_summary, flags=re.IGNORECASE)
+                for term_k, (o_str, n_str) in list((getattr(self.memory_store, "_superseded_terms", {}) or {}).items()):
+                    if term_k and term_k in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(o_str), n_str, cleaned_summary, flags=re.IGNORECASE)
             compressed, tok_count = compress_to_token_budget(
-                summary_text, self._token_counter, self.max_tokens
+                cleaned_summary, self._token_counter, self.max_tokens
             )
             if not compressed or tok_count == 0 or tok_count > self.max_tokens:
                 logger.warning("Rejected invalid remote_context update (tokens=%d); keeping previous", tok_count)
@@ -283,8 +291,16 @@ class ContextSummaryManager:
             if not summary_text or not summary_text.strip():
                 logger.debug("Rejected empty local_context update; keeping previous snapshot")
                 return self._local
+            cleaned_summary = summary_text
+            if self.memory_store is not None:
+                for d_term in list(getattr(self.memory_store, "_deleted_terms", set()) or set()):
+                    if d_term and len(d_term) >= 4 and d_term in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(d_term), "deleted record", cleaned_summary, flags=re.IGNORECASE)
+                for term_k, (o_str, n_str) in list((getattr(self.memory_store, "_superseded_terms", {}) or {}).items()):
+                    if term_k and term_k in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(o_str), n_str, cleaned_summary, flags=re.IGNORECASE)
             compressed, tok_count = compress_to_token_budget(
-                summary_text, self._token_counter, self.max_tokens
+                cleaned_summary, self._token_counter, self.max_tokens
             )
             if not compressed or tok_count == 0 or tok_count > self.max_tokens:
                 logger.warning("Rejected invalid local_context update (tokens=%d); keeping previous", tok_count)

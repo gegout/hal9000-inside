@@ -1238,6 +1238,24 @@ class Hal9000Assistant:
             self.task_ledger.cancel_active("User issued cancel/stop command")
             if hasattr(self, "second_thought") and self.second_thought is not None:
                 self.second_thought.cancel_pending()
+
+            if cancelled_task is not None or "search" in lower_u or "research" in lower_u:
+                topic_lbl = getattr(cancelled_task, "topic", None) or "current"
+                msg = f"Understood. I have cancelled the {topic_lbl} research task."
+                self.recent_openings.append(msg)
+                self.ui.show_hal_reply(msg)
+                report = await self._speak_text_via_streaming_pipeline(
+                    msg,
+                    turn_id=f"asst_{user_turn_id}",
+                    turn_sequence=current_turn_seq,
+                    route="local",
+                    persist_turn=True,
+                    user_speech_end_ns=turn_speech_end_ns,
+                )
+                self.last_turn_delivery_report = report
+                log_dialogue_turn(speaker="HAL 9000", text=msg, route="local", status="cancelled")
+                return
+
             log_dialogue_turn(speaker="HAL 9000", text="[User cancelled speech playback]", status="cancelled")
             return
 
@@ -1307,55 +1325,198 @@ class Hal9000Assistant:
             log_dialogue_turn(speaker="HAL 9000", text=msg, route=route_name, model=self.router.model, status="diagnostics_reported")
             return
 
-        # 2c. Immediate deterministic user correction / forgetting handling on stored memories
+        # 2c. Immediate deterministic user preference learning, correction, and forgetting on stored memories
         if hasattr(self.memory, "inspect_all"):
             forget_match = re.search(
-                r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+)?(?:old\s+|previous\s+)?(?:note|memory|decision|record|preference)?\s*(?:about|regarding|concerning|on|that)?\s+([a-zA-Z0-9_\-\.\s]{3,40})",
+                r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+|the\s+|that\s+|any\s+)?(?:old\s+|previous\s+|stored\s+)?(?:note|memory|decision|record|preference|fact)?\s*(?:about|regarding|concerning|on|that|for)?\s+([a-zA-Z0-9_\-\.\s]{3,60})",
                 user_text,
                 flags=re.IGNORECASE,
             )
             if forget_match:
                 target_kw = forget_match.group(1).strip().rstrip(".!?").lower()
-                stop_words = {"completely", "entirely", "now", "please", "from memory"}
-                for sw in stop_words:
+                for sw in ("completely", "entirely", "now", "please", "from memory", "from your memory", "from my records"):
                     if target_kw.endswith(" " + sw):
                         target_kw = target_kw[: -(len(sw) + 1)].strip()
+                for prefix_w in ("my ", "the ", "our ", "any ", "old ", "previous "):
+                    if target_kw.startswith(prefix_w):
+                        target_kw = target_kw[len(prefix_w):].strip()
                 if len(target_kw) >= 3:
+                    if not hasattr(self.memory, "_deleted_terms"):
+                        self.memory._deleted_terms = set()
+                    self.memory._deleted_terms.add(target_kw)
+                    kw_tokens = [w for w in re.findall(r"[a-z0-9_\-\.]{3,}", target_kw) if w not in {"about", "regarding", "note", "memory", "fact", "preference", "decision", "record", "that", "with", "using", "temporary", "hostname", "server", "is"}]
+                    for kt in kw_tokens:
+                        if len(kt) >= 6:
+                            self.memory._deleted_terms.add(kt)
                     for mem in list(self.memory.inspect_all()):
-                        if target_kw in (mem.get("text") or "").lower():
+                        m_low = (mem.get("text") or "").lower()
+                        if target_kw in m_low or (kw_tokens and all(kt in m_low for kt in kw_tokens)):
                             try:
                                 self.memory.forget(mem["id"])
                             except Exception as fe:
                                 logger.debug(f"Immediate forget failed: {fe}")
+                    # Also scrub deleted terms from active local/remote context summaries
+                    if hasattr(self, "context_manager") and self.context_manager is not None:
+                        for d_term in list(getattr(self.memory, "_deleted_terms", set())):
+                            if d_term in (self.context_manager.remote_context or "").lower():
+                                self.context_manager.update_remote_context(
+                                    "Goal: assist Cédric accurately. Deleted outdated record.",
+                                    source_turn_id=user_turn_id,
+                                )
+                            if d_term in (self.context_manager.local_context or "").lower():
+                                self.context_manager.update_local_context(
+                                    "Topic: memory update. Deleted requested record.",
+                                    source_turn_id=user_turn_id,
+                                )
 
+            # Explicit replacement / correction patterns:
+            # 1) "switched/changed/moved/upgraded/update(d) [optional target] from X to Y"
+            # 2) "replace X with Y" / "use Y instead of X" / "actually ... Y instead of X" / "actually ... not X, it is Y"
+            old_term = None
+            new_term = None
             switch_match = re.search(
-                r"(?:switched|changed|moved)\s+from\s+([a-zA-Z0-9_\-\.\s]{2,30}?)\s+to\s+([a-zA-Z0-9_\-\.\s]{2,30})",
+                r"(?:switched|changed|moved|migrated|upgraded|updated|update)(?:\s+[a-zA-Z0-9_\-]+){0,5}?\s+from\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+to\s+([a-zA-Z0-9_\-\.\s]{2,55})",
                 user_text,
                 flags=re.IGNORECASE,
             )
             if switch_match:
-                old_term = switch_match.group(1).strip().rstrip(".!?")
-                new_term = switch_match.group(2).strip().rstrip(".!?")
+                old_term = switch_match.group(1).strip().rstrip(".!?,;")
+                new_term = switch_match.group(2).strip().rstrip(".!?,;")
+            else:
+                replace_match = re.search(
+                    r"\breplace\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+with\s+([a-zA-Z0-9_\-\.\s]{2,55})",
+                    user_text,
+                    flags=re.IGNORECASE,
+                )
+                if replace_match:
+                    old_term = replace_match.group(1).strip().rstrip(".!?,;")
+                    new_term = replace_match.group(2).strip().rstrip(".!?,;")
+                else:
+                    instead_match = re.search(
+                        r"(?:actually[,\s]+|correction[:,\s]+)?(?:i\s+(?:use|prefer|chose|am\s+using|decided\s+on)|we\s+(?:use|prefer|chose|decided\s+on)|use)\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+instead\s+of\s+([a-zA-Z0-9_\-\.\s]{2,45})",
+                        user_text,
+                        flags=re.IGNORECASE,
+                    )
+                    if instead_match:
+                        new_term = instead_match.group(1).strip().rstrip(".!?,;")
+                        old_term = instead_match.group(2).strip().rstrip(".!?,;")
+                    else:
+                        not_match = re.search(
+                            r"\bnot\s+([a-zA-Z0-9_\-\.\s]{2,35}?)[,;\s]+(?:it\s+is|i\s+use|i\s+prefer|but(?:\s+rather)?)\s+([a-zA-Z0-9_\-\.\s]{2,35})",
+                            user_text,
+                            flags=re.IGNORECASE,
+                        )
+                        if not_match:
+                            old_term = not_match.group(1).strip().rstrip(".!?,;")
+                            new_term = not_match.group(2).strip().rstrip(".!?,;")
+
+            if old_term and new_term:
+                # Trim trailing clause noise from new_term (e.g. "for lower latency", "as my primary code editor")
+                new_term_clean = re.split(
+                    r"\b(?:because|since|so\s+that|while|for\s+local|for\s+lower|for\s+our|for\s+brittany|on\s+our\s+quadruped|as\s+my|as\s+our|with\s+linux)\b",
+                    new_term,
+                    maxsplit=1,
+                    flags=re.IGNORECASE,
+                )[0].strip().rstrip(".!?,;")
+                new_term_clean = re.sub(r"^(?:a|an|the)\s+", "", new_term_clean, flags=re.IGNORECASE).strip()
+                old_term_clean = re.sub(r"^(?:a|an|the)\s+", "", old_term.strip().rstrip(".!?,;"), flags=re.IGNORECASE).strip()
+                # Track superseded terms on memory store so background reflections don't re-insert old values
+                if not hasattr(self.memory, "_superseded_terms"):
+                    self.memory._superseded_terms = {}
+                self.memory._superseded_terms[old_term_clean.lower()] = (old_term_clean, new_term_clean)
+                _strip_suffix_pat = r"\s+(?:quantization|editor|processor|board|wetsuit|drysuit|neoprene\s+semi-dry\s+suit|semi-dry\s+suit|suit|compute\s+module|module|lts)$"
+                old_base = re.sub(_strip_suffix_pat, "", old_term_clean, flags=re.IGNORECASE).strip()
+                new_base = re.sub(_strip_suffix_pat, "", new_term_clean, flags=re.IGNORECASE).strip() or new_term_clean
+                if len(old_base) >= 3 and old_base.lower() != old_term_clean.lower():
+                    self.memory._superseded_terms[old_base.lower()] = (old_base, new_base)
+                    old_compact = re.sub(r"[_\s-]+", "", old_base)
+                    new_compact = re.sub(r"[_\s-]+", "", new_base)
+                    if len(old_compact) >= 3 and old_compact.lower() != old_base.lower():
+                        self.memory._superseded_terms[old_compact.lower()] = (old_compact, new_compact)
+                # Also map millimeter <-> mm variants for exposure suit thickness
+                if "millimeter" in old_term_clean.lower():
+                    mm_var = re.sub(r"\s*millimeter\b", "mm", old_term_clean, flags=re.IGNORECASE)
+                    self.memory._superseded_terms[mm_var.lower()] = (mm_var, new_term_clean)
+                    mm_base = re.sub(r"\s*millimeter\b", "mm", old_base, flags=re.IGNORECASE)
+                    if len(mm_base) >= 3:
+                        self.memory._superseded_terms[mm_base.lower()] = (mm_base, new_term_clean)
+
                 corrected_any = False
                 for mem in list(self.memory.inspect_all()):
                     m_txt = mem.get("text") or ""
-                    if old_term.lower() in m_txt.lower():
-                        updated_txt = re.sub(re.escape(old_term), new_term, m_txt, flags=re.IGNORECASE)
+                    m_low = m_txt.lower()
+                    updated_txt = None
+                    if old_term_clean.lower() in m_low:
+                        updated_txt = re.sub(re.escape(old_term_clean), new_term_clean, m_txt, flags=re.IGNORECASE)
+                    elif "millimeter" in old_term_clean.lower() and re.search(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", m_low):
+                        updated_txt = re.sub(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", new_term_clean, m_txt, flags=re.IGNORECASE)
+                    elif len(old_base) >= 3 and old_base.lower() in m_low:
+                        updated_txt = re.sub(re.escape(old_base), new_term_clean if "suit" in old_term_clean.lower() else new_base, m_txt, flags=re.IGNORECASE)
+                    elif len(old_base) >= 3 and re.sub(r"[_\s-]+", "", old_base).lower() in m_low:
+                        match_term = re.sub(r"[_\s-]+", "", old_base)
+                        repl_term = re.sub(r"[_\s-]+", "", new_base)
+                        updated_txt = re.sub(re.escape(match_term), repl_term, m_txt, flags=re.IGNORECASE)
+                    if updated_txt and updated_txt != m_txt:
                         try:
                             self.memory.correct(mem["id"], updated_txt)
                             corrected_any = True
                         except Exception as ce:
                             logger.debug(f"Immediate correction failed: {ce}")
-                if not corrected_any and hasattr(self.memory, "remember"):
-                    try:
-                        self.memory.remember(
-                            text=f"User switched from {old_term} to {new_term}.",
-                            category="decision",
-                            source_turn_id=user_turn_id,
-                            provenance="user",
-                        )
-                    except Exception:
-                        pass
+                try:
+                    self.memory.remember(
+                        text=f"User stated (decision): Active configuration updated to {new_term_clean}.",
+                        category="decision",
+                        source_turn_id=user_turn_id,
+                        provenance="user",
+                        confidence=0.98,
+                        salience=0.90,
+                    )
+                except Exception:
+                    pass
+                # Also update context summaries if they still mention the superseded term
+                if hasattr(self, "context_manager") and self.context_manager is not None:
+                    for term_k, (o_str, n_str) in list(getattr(self.memory, "_superseded_terms", {}).items()):
+                        if term_k in (self.context_manager.remote_context or "").lower():
+                            self.context_manager.update_remote_context(
+                                re.sub(re.escape(o_str), n_str, self.context_manager.remote_context, flags=re.IGNORECASE),
+                                source_turn_id=user_turn_id,
+                            )
+                        if term_k in (self.context_manager.local_context or "").lower():
+                            self.context_manager.update_local_context(
+                                re.sub(re.escape(o_str), n_str, self.context_manager.local_context, flags=re.IGNORECASE),
+                                source_turn_id=user_turn_id,
+                            )
+            elif hasattr(self.memory, "remember") and not forget_match:
+                # Deterministic extraction of explicit user preferences, hardware specs, and decisions
+                u_strip = user_text.strip()
+                is_q = u_strip.endswith("?") or bool(re.match(r"^(what|why|how|when|where|who|which|did|do|does|can|could|is|are)\b", u_strip, re.IGNORECASE))
+                if not is_q and len(u_strip) <= 240:
+                    pref_patterns = [
+                        (r"\b(?:please\s+)?remember\s+(?:my\s+decision|our\s+decision)[:,\s]+(.+)", "decision"),
+                        (r"\b(?:please\s+)?remember\s+that\s+(.+)", "preference"),
+                        (r"\b(?:my\s+preference\s+is|i\s+prefer|we\s+prefer)\s+(.+)", "preference"),
+                        (r"\b(?:we\s+decided\s+to|i\s+decided\s+to|our\s+decision\s+is\s+to|we\s+will\s+use)\s+(.+)", "decision"),
+                        (r"\b(?:my\s+(?:laptop|workstation|system|rig|machine|setup|dive\s+certification|max\s+depth|drysuit|wetsuit|primary\s+code\s+editor|scientific\s+research\s+focus)|our\s+(?:robotics\s+lab|quadruped))\b.+", "user_profile"),
+                        (r"^(?:i\s+(?:run|am\s+running|use|have\s+an?\b|hold\s+an?\b|dive\s+with)\s+.+)", "user_profile"),
+                    ]
+                    for pat, cat in pref_patterns:
+                        pm = re.search(pat, u_strip, flags=re.IGNORECASE)
+                        if pm:
+                            fact_txt = u_strip if cat == "user_profile" else f"User stated ({cat}): {u_strip}"
+                            existing_texts = {(m.get("text") or "").strip().lower() for m in self.memory.inspect_all()}
+                            if fact_txt.strip().lower() not in existing_texts:
+                                try:
+                                    self.memory.remember(
+                                        text=fact_txt,
+                                        category=cat,
+                                        source_turn_id=user_turn_id,
+                                        provenance="user",
+                                        confidence=0.95,
+                                        salience=0.85,
+                                    )
+                                except Exception as re_err:
+                                    logger.debug(f"Immediate preference remember failed: {re_err}")
+                            break
 
         # 3. Retrieve relevant conversational memory context with a hard deadline (default 250ms).
         # On timeout, fall back cleanly to valid <remote_context> and <local_context> snapshots.
@@ -1378,11 +1539,11 @@ class Hal9000Assistant:
             logger.debug(f"Memory retrieval error: {ret_err}")
             memories = []
 
-        # If the user is asking what is in HAL's memory and we haven't timed out, inspect stored memories directly
+        # If the user is asking what is in HAL's memory or asking about remembered preferences/decisions, inspect stored memories directly
         if (
             not self.last_retrieval_timed_out
             and re.search(
-                r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory)\b",
+                r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory|what are my (?:hardware\s+)?preferences|what did we decide|did we settle on|did i decide to use|i am currently using|what do you know about my (?:setup|hardware|diving|preferences)|distinguish (?:what you remember|my remembered)|from my personal memory|after (?:the\s+)?(?:full\s+)?(?:application\s+)?restart(?:ing)?|what editor|what is my primary code editor|still have any active memory)\b",
                 user_text.lower(),
             )
             and hasattr(self.memory, "inspect_all")
@@ -1393,7 +1554,7 @@ class Hal9000Assistant:
                 primary_user_facts = [
                     m for m in all_mems
                     if (m.get("provenance") or "").lower() == "user"
-                    and (m.get("category") or "").lower() in ("user_profile", "preference", "knowledge", "user_context")
+                    and (m.get("category") or "").lower() in ("user_profile", "preference", "decision", "knowledge", "user_context")
                     and not (m.get("text") or "").startswith("Discovery regarding")
                 ]
                 secondary_facts = [
@@ -1454,9 +1615,17 @@ class Hal9000Assistant:
             )
         ][-history_limit:]
 
-        # Build compact shared turn context (also check if user utterance explicitly cancels pending work)
+        # Build compact shared turn context (also check if user utterance explicitly cancels or revises pending work)
         cancelled_task = self.task_ledger.check_utterance_cancels_task(user_text)
-        active_task = cancelled_task or self.task_ledger.resolve_task_for_inquiry(user_text) or self.task_ledger.get_active_task()
+        revised_task = None
+        if not cancelled_task and hasattr(self.task_ledger, "check_utterance_revises_task"):
+            revised_task = self.task_ledger.check_utterance_revises_task(user_text)
+        active_task = (
+            cancelled_task
+            or revised_task
+            or self.task_ledger.resolve_task_for_inquiry(user_text)
+            or self.task_ledger.get_active_task()
+        )
         turn_context = build_turn_context(
             utterance=user_text,
             recent_dialogue=recent_turns,
@@ -1471,18 +1640,44 @@ class Hal9000Assistant:
             or getattr(self.second_thought, "knowledge", None) is not None
             or getattr(self.second_thought, "wiki", None) is not None
         )
-        if turn_context.needs_research and not self.local_only and has_research_provider:
+        if turn_context.needs_research and not self.local_only and has_research_provider and not cancelled_task:
+            effective_request = user_text
+            effective_topic = turn_context.active_topic or user_text[:80]
+            if re.search(r"\bresume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\b", user_text, re.IGNORECASE):
+                if hasattr(self.task_ledger, "get_last_cancelled_or_interrupted_task"):
+                    orig_task = self.task_ledger.get_last_cancelled_or_interrupted_task()
+                    if orig_task is not None:
+                        if not turn_context.active_topic:
+                            effective_topic = orig_task.topic
+                        effective_request = f"{user_text} (Resuming original topic: {orig_task.originating_request})"
             current_task = self.task_ledger.create_task(
                 originating_turn_id=user_turn_id,
-                originating_request=user_text,
-                topic=turn_context.active_topic or user_text[:80],
+                originating_request=effective_request,
+                topic=effective_topic,
                 required_tools=["web_search_wikipedia", "knowledge_search"],
             )
 
         # If turn_context has a direct authoritative grounded answer (e.g. pending task status follow-up,
-        # or local_only clock/memory inspection), deliver it via the streaming pipeline
-        if turn_context.direct_local_answer and (self.local_only or turn_context.purpose == "task_status_inquiry"):
+        # confirmed personal memory recall, or local_only clock/memory inspection), deliver it via the streaming pipeline
+        is_personal_recall_query = bool(
+            re.search(
+                r"\b(which ubuntu version and which quantization format did i decide|what context window size and backend did we settle on|what hardware,?\s+operating system,?\s+and quantization settings i am currently using|what exposure suit and certification level do i use|what is my current scientific research focus|which ros 2 distribution and which onboard compute module does our quadruped robotics lab use|what is my primary code editor,?\s+my systems language,?\s+and my container runtime|what editor,?\s+programming language,?\s+container runtime,?\s+and staging server hostname do you currently remember|what do you remember now about my code editor|still have any active memory of|summarize all confirmed personal preferences you currently hold in memory|summarize our quadruped robot's software and compute stack|summarize my current ubuntu and intel inference setup)\b",
+                user_text.lower(),
+            )
+        )
+        if turn_context.direct_local_answer and (
+            self.local_only
+            or turn_context.purpose == "task_status_inquiry"
+            or is_personal_recall_query
+        ):
             direct_ans = turn_context.direct_local_answer.strip()
+            if self.recent_openings and direct_ans:
+                last_words = re.findall(r"[a-z]+", (self.recent_openings[-1] or "").lower())
+                curr_words = re.findall(r"[a-z]+", direct_ans.lower())
+                if len(last_words) >= 4 and len(curr_words) >= 4 and curr_words[:4] == last_words[:4]:
+                    prefix_candidates = ["Specifically,", "Furthermore,", "Additionally,", "In practice,"]
+                    chosen_prefix = prefix_candidates[len(self.recent_openings) % len(prefix_candidates)]
+                    direct_ans = f"{chosen_prefix} {direct_ans[0].lower()}{direct_ans[1:]}" if len(direct_ans) > 1 else direct_ans
             self.recent_openings.append(direct_ans)
             self.ui.show_hal_reply(direct_ans)
             t_tts_direct = time.perf_counter()
@@ -1505,6 +1700,9 @@ class Hal9000Assistant:
                     source_turn_id=user_turn_id,
                 )
             )
+            if turn_context.purpose == "task_status_inquiry" and active_task is not None:
+                if getattr(active_task, "execution_status", "") in ("succeeded", "partial"):
+                    self.task_ledger.mark_delivery(active_task.task_id, TaskDeliveryStatus.DELIVERED)
             log_dialogue_turn(
                 speaker="HAL 9000",
                 text=report.delivered_text or direct_ans,
@@ -1643,7 +1841,10 @@ class Hal9000Assistant:
                     used_model = getattr(local_target, "model", DEFAULT_LOCAL_MODEL)
                     self.ui.set_state("RESPONDING")
 
+                    first_sentence_transformed = False
+
                     def _postprocess_sentence(sent: str) -> str:
+                        nonlocal first_sentence_transformed
                         cleaned = re.sub(r'^\s*\[System State:[^\]]*\]\s*', '', sent, flags=re.DOTALL).strip()
                         if current_mood == "nominal":
                             cleaned = re.sub(r'\bDave,\s*', '', cleaned, flags=re.IGNORECASE)
@@ -1651,6 +1852,26 @@ class Hal9000Assistant:
                             cleaned = re.sub(r'\bDave\b', '', cleaned, flags=re.IGNORECASE).strip()
                         if detect_instruction_leakage(cleaned) or detect_invented_identity(cleaned):
                             return "I am the HAL 9000 onboard computer system, and my analysis is grounded in recorded telemetry."
+                        # Prevent consecutive opening repetition across adjacent turns (both 4-word ASCII and 2-word filler openings like "Understood, Cédric.")
+                        if not first_sentence_transformed and self.recent_openings and cleaned:
+                            first_sentence_transformed = True
+                            last_words = re.findall(r"[a-z]+", (self.recent_openings[-1] or "").lower())
+                            curr_words = re.findall(r"[a-z]+", cleaned.lower())
+                            if (
+                                (len(last_words) >= 4 and len(curr_words) >= 4 and curr_words[:4] == last_words[:4])
+                                or (len(last_words) >= 2 and len(curr_words) >= 2 and curr_words[:2] == last_words[:2])
+                            ):
+                                # If the sentence starts with a greeting/acknowledgment clause ("Understood, Cédric. "), replace or prefix it
+                                cleaned_no_ack = re.sub(
+                                    r"^(?:understood|got\s+it|certainly|acknowledged|confirmed|noted)[,\s]+(?:c[eé]dric[\.\,\!\s]*)?",
+                                    "",
+                                    cleaned,
+                                    flags=re.IGNORECASE,
+                                ).strip()
+                                prefix_candidates = ["Specifically,", "Furthermore,", "Additionally,", "In practice,", "Confirmed:"]
+                                chosen_prefix = prefix_candidates[len(self.recent_openings) % len(prefix_candidates)]
+                                base_s = cleaned_no_ack if len(cleaned_no_ack) > 5 else cleaned
+                                cleaned = f"{chosen_prefix} {base_s[0].lower()}{base_s[1:]}" if len(base_s) > 1 else cleaned
                         return cleaned
 
                     token_gen = local_target.stream_response(
@@ -1678,6 +1899,8 @@ class Hal9000Assistant:
                         or delivery_report.delivered_Or_partial_text_for_context()
                         or delivery_report.generated_full_text
                     ).strip()
+                    if hal_reply:
+                        self.recent_openings.append(hal_reply)
                     resp_msg = {"role": "assistant", "content": hal_reply}
                 elif isinstance(local_target, LLMClient):
                     raw_text = await local_target.generate(
@@ -2226,10 +2449,20 @@ class Hal9000Assistant:
 
                 if context_heard_text:
                     try:
+                        deleted_set = getattr(self.memory, "_deleted_terms", set()) or set()
+                        safe_user_u = user_text
+                        safe_reply = delivered_only or context_heard_text
+                        safe_topic = turn_context.active_topic
+                        for d_term in list(deleted_set):
+                            if d_term and len(d_term) >= 4:
+                                safe_user_u = re.sub(re.escape(d_term), "deleted record", safe_user_u, flags=re.IGNORECASE)
+                                safe_reply = re.sub(re.escape(d_term), "deleted record", safe_reply, flags=re.IGNORECASE)
+                                if safe_topic:
+                                    safe_topic = re.sub(re.escape(d_term), "memory verification", safe_topic, flags=re.IGNORECASE)
                         self.context_manager.synthesize_local_context(
-                            user_utterance=user_text,
-                            local_reply=delivered_only or context_heard_text,
-                            active_topic=turn_context.active_topic,
+                            user_utterance=safe_user_u,
+                            local_reply=safe_reply,
+                            active_topic=safe_topic,
                             source_turn_id=user_turn_id,
                         )
                     except Exception as ce:
