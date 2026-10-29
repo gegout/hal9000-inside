@@ -1,11 +1,9 @@
-"""Home View for HAL 9000 Desktop Interface with Ultra-Compact Sci-Fi HUD.
+"""Home View for HAL 9000 Desktop Interface with 180x240 Sci-Fi Instrument HUD.
 
 Streamlined flow:
-- Central procedural HAL lens with HUD reticle and speech reactivity.
-- Compact Status Tag with glowing cyan tech styling.
-- Circular Floating Action Dock (Mute, Hold-to-Talk, Sleep).
-- 2x2 Clean Metric Grid with icon + status indicator, removing verbose descriptions.
-- Expandable diagnostic drawer for optional deep drill-down.
+- The iconic HAL 9000 red lens dominates the UI surface.
+- Four pure-color status LEDs (Red, Orange, Yellow, Green) replacing all text labels.
+- Minimalist floating circular action controls (Mute, Talk / PTT, Sleep).
 """
 
 from __future__ import annotations
@@ -25,71 +23,78 @@ from ..ipc.protocol import MessageType
 
 
 class HomeView(Gtk.Box):
-    """Ultra-compact sci-fi instrument panel Home view."""
+    """180x240 instrument panel Home view where HAL's red lens takes most surface."""
 
     def __init__(self, send_cmd: Callable[[str, Dict[str, Any]], Any]):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.send_cmd = send_cmd
         self._ptt_lease_timer: Optional[int] = None
         self._ptt_holding = False
 
-        self.set_margin_top(8)
-        self.set_margin_bottom(8)
-        self.set_margin_start(12)
-        self.set_margin_end(12)
+        self.set_margin_top(2)
+        self.set_margin_bottom(4)
+        self.set_margin_start(4)
+        self.set_margin_end(4)
 
-        # Scrolled container for narrow/responsive view
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_vexpand(True)
-        scrolled.set_hexpand(True)
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.append(scrolled)
-
-        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        scrolled.set_child(content_box)
-
-        # 1. Disconnection / Offline Banner
+        # 1. Disconnection / Offline Banner (revealed only if HAL unreachable)
         self.banner_revealer = Gtk.Revealer()
         self.banner_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         banner_box.add_css_class("hal-offline-banner")
         
         banner_icon = Gtk.Image.new_from_icon_name("network-server-symbolic")
+        banner_icon.set_pixel_size(12)
         banner_box.append(banner_icon)
 
-        banner_lbl = Gtk.Label(label="HAL OFFLINE", xalign=0.0)
+        banner_lbl = Gtk.Label(label="OFFLINE", xalign=0.0)
         banner_lbl.set_hexpand(True)
         banner_box.append(banner_lbl)
 
         start_btn = Gtk.Button()
         start_btn.set_icon_name("media-playback-start-symbolic")
-        start_btn.set_tooltip_text("Start HAL Daemon")
+        start_btn.set_tooltip_text("Start HAL")
         start_btn.add_css_class("suggested-action")
         start_btn.connect("clicked", self._on_start_hal_clicked)
         banner_box.append(start_btn)
 
         self.banner_revealer.set_child(banner_box)
-        content_box.append(self.banner_revealer)
+        self.append(self.banner_revealer)
 
-        # 2. Central Eye Lens & Compact Status Tag
-        lens_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        lens_container.set_halign(Gtk.Align.CENTER)
-        lens_container.add_css_class("hal-lens-container")
-        
-        self.lens = HalLensWidget(size=110)
-        lens_container.append(self.lens)
+        # 2. Central Dominant Eye Lens
+        self.lens = HalLensWidget(size=140)
+        self.lens.set_vexpand(True)
+        self.lens.set_hexpand(True)
+        self.append(self.lens)
 
-        self.status_sublabel = Gtk.Label(label="OFFLINE")
-        self.status_sublabel.add_css_class("hal-lens-status")
-        lens_container.append(self.status_sublabel)
+        # 3. Status LEDs Bar (pure color indicators without text: red, orange, yellow, green)
+        led_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        led_bar.set_halign(Gtk.Align.CENTER)
+        led_bar.set_margin_top(1)
+        led_bar.set_margin_bottom(2)
 
-        content_box.append(lens_container)
+        # LED 1: Red (Daemon / Hardware / Alert / Connection error)
+        self.led_red = self._create_led("hal-led-red", "Alert / Disconnect")
+        led_bar.append(self.led_red)
 
-        # 3. Action HUD Dock (Clean Icon Controls: Mute, Hold-to-Talk, Sleep)
+        # LED 2: Orange (Speech / Activity / PTT / Listening)
+        self.led_orange = self._create_led("hal-led-orange", "Active / Transmitting")
+        led_bar.append(self.led_orange)
+
+        # LED 3: Yellow (Curiosity / Processing / Sleep / Thought)
+        self.led_yellow = self._create_led("hal-led-yellow", "Processing / Reflecting")
+        led_bar.append(self.led_yellow)
+
+        # LED 4: Green (Nominal / Systems Online / Local Model Ready)
+        self.led_green = self._create_led("hal-led-green", "Systems Ready / Online")
+        led_bar.append(self.led_green)
+
+        self.append(led_bar)
+
+        # 4. Action HUD Dock (Clean Icon Controls: Mute, Hold-to-Talk, Sleep)
         dock_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         dock_container.set_halign(Gtk.Align.CENTER)
 
-        action_dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        action_dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         action_dock.add_css_class("hal-hud-dock")
 
         # Audio Mute Toggle Button (Left)
@@ -103,7 +108,7 @@ class HomeView(Gtk.Box):
         # Central PTT Button (Hold to Talk)
         self.btn_ptt = Gtk.Button()
         self.btn_ptt.set_icon_name("audio-input-microphone-symbolic")
-        self.btn_ptt.set_tooltip_text("Press & hold to speak")
+        self.btn_ptt.set_tooltip_text("Hold to speak")
         self.btn_ptt.add_css_class("hal-hud-btn")
         self.btn_ptt.add_css_class("hal-hud-btn-ptt")
         
@@ -122,148 +127,55 @@ class HomeView(Gtk.Box):
         action_dock.append(self.btn_sleep)
 
         dock_container.append(action_dock)
-        content_box.append(dock_container)
+        self.append(dock_container)
 
-        # 4. Sci-Fi HUD Status Grid (Compact Minimalist 2x2 Grid)
-        grid = Gtk.Grid()
-        grid.set_column_spacing(8)
-        grid.set_row_spacing(8)
-        grid.set_column_homogeneous(True)
+    def _create_led(self, active_css: str, tooltip: str) -> Gtk.Widget:
+        """Create a pure color status LED indicator."""
+        led = Gtk.Box()
+        led.add_css_class("hal-led")
+        led.add_css_class("hal-led-dim")
+        led.set_tooltip_text(tooltip)
+        # Store configured active css class
+        led._active_class = active_css
+        return led
 
-        # Tile 1: Local Model / GPU
-        self.chip_local = self._create_hud_chip(
-            icon_name="computer-symbolic",
-            title="LOCAL",
-            sub="SmolLM3",
-            badge_text="READY",
-            badge_css="hal-badge-nominal"
-        )
-        grid.attach(self.chip_local["box"], 0, 0, 1, 1)
-
-        # Tile 2: Remote Neural Link
-        self.chip_remote = self._create_hud_chip(
-            icon_name="network-transmit-receive-symbolic",
-            title="REMOTE",
-            sub="OpenRouter",
-            badge_text="ONLINE",
-            badge_css="hal-badge-nominal"
-        )
-        grid.attach(self.chip_remote["box"], 1, 0, 1, 1)
-
-        # Tile 3: Mood & Telemetry
-        self.chip_mood = self._create_hud_chip(
-            icon_name="speedometer-symbolic",
-            title="SYSTEM",
-            sub="CPU 0.1",
-            badge_text="NOMINAL",
-            badge_css="hal-badge-nominal"
-        )
-        grid.attach(self.chip_mood["box"], 0, 1, 1, 1)
-
-        # Tile 4: Curiosity / Sleep Engine
-        self.chip_curiosity = self._create_hud_chip(
-            icon_name="applications-science-symbolic",
-            title="CURIOSITY",
-            sub="0 questions",
-            badge_text="IDLE",
-            badge_css="hal-badge-nominal"
-        )
-        grid.attach(self.chip_curiosity["box"], 1, 1, 1, 1)
-
-        content_box.append(grid)
-
-        # 5. Expandable Sci-Fi Telemetry Details (Keeps main interface ultra-clean)
-        self.diag_expander = Gtk.Expander()
-        self.diag_expander.set_label("DIAGNOSTICS")
-        self.diag_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        self.diag_box.set_margin_top(4)
-        self.diag_box.set_margin_bottom(4)
-        self.diag_box.set_margin_start(6)
-        self.diag_box.set_margin_end(6)
-
-        self.lbl_second_thought = Gtk.Label(label="Action: standby • Conf: 0.95", xalign=0.0)
-        self.lbl_second_thought.add_css_class("hal-hud-chip-sub")
-        self.diag_box.append(self.lbl_second_thought)
-
-        self.lbl_question = Gtk.Label(label="Exploration: None", xalign=0.0, wrap=True)
-        self.lbl_question.add_css_class("hal-hud-chip-sub")
-        self.diag_box.append(self.lbl_question)
-
-        self.diag_expander.set_child(self.diag_box)
-        content_box.append(self.diag_expander)
-
-    def _create_hud_chip(self, icon_name: str, title: str, sub: str, badge_text: str, badge_css: str) -> Dict[str, Any]:
-        """Create a compact HUD metric chip."""
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        box.add_css_class("hal-hud-chip")
-
-        icon = Gtk.Image.new_from_icon_name(icon_name)
-        icon.set_pixel_size(16)
-        box.append(icon)
-
-        text_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        text_vbox.set_hexpand(True)
-
-        lbl_title = Gtk.Label(label=title, xalign=0.0)
-        lbl_title.add_css_class("hal-hud-chip-label")
-        text_vbox.append(lbl_title)
-
-        lbl_sub = Gtk.Label(label=sub, xalign=0.0)
-        lbl_sub.add_css_class("hal-hud-chip-sub")
-        text_vbox.append(lbl_sub)
-        box.append(text_vbox)
-
-        lbl_badge = Gtk.Label(label=badge_text)
-        lbl_badge.add_css_class(badge_css)
-        box.append(lbl_badge)
-
-        return {
-            "box": box,
-            "title": lbl_title,
-            "sub": lbl_sub,
-            "badge": lbl_badge,
-            "icon": icon,
-        }
+    def _set_led_active(self, led: Gtk.Widget, active: bool) -> None:
+        """Toggle LED on/off state."""
+        if active:
+            led.remove_css_class("hal-led-dim")
+            led.add_css_class(led._active_class)
+        else:
+            led.remove_css_class(led._active_class)
+            led.add_css_class("hal-led-dim")
 
     def set_connected(self, connected: bool) -> None:
         """Update view connection state."""
         self.banner_revealer.set_reveal_child(not connected)
         if not connected:
             self.lens.set_state("disconnected")
-            self.status_sublabel.set_text("OFFLINE")
-            self.chip_local["badge"].set_text("OFFLINE")
-            self.chip_local["badge"].set_css_classes(["hal-badge-error"])
-            self.chip_remote["badge"].set_text("OFFLINE")
-            self.chip_remote["badge"].set_css_classes(["hal-badge-error"])
+            self._set_led_active(self.led_red, True)
+            self._set_led_active(self.led_green, False)
+            self._set_led_active(self.led_orange, False)
+            self._set_led_active(self.led_yellow, False)
         else:
             self.lens.set_state("idle")
-            self.status_sublabel.set_text("IDLE • READY")
+            self._set_led_active(self.led_red, False)
+            self._set_led_active(self.led_green, True)
 
     def update_status(self, payload: Dict[str, Any]) -> None:
         """Update from STATUS IPC event or snapshot."""
         state = payload.get("state", "idle")
         self.lens.set_state(state)
-        self.status_sublabel.set_text(state.upper())
 
         local_ready = payload.get("local_ready", True)
-        local_model = payload.get("local_model", "smollm3-3b")
-        engine = payload.get("engine", "intel-gpu")
-        self.chip_local["sub"].set_text(f"{local_model[:8]} ({engine[:5]})")
-        if local_ready:
-            self.chip_local["badge"].set_text("READY")
-            self.chip_local["badge"].set_css_classes(["hal-badge-nominal"])
-        else:
-            self.chip_local["badge"].set_text("DOWN")
-            self.chip_local["badge"].set_css_classes(["hal-badge-error"])
+        self._set_led_active(self.led_green, local_ready)
+        self._set_led_active(self.led_red, not local_ready)
 
-        remote_reach = payload.get("remote_reachable", True)
-        self.chip_remote["sub"].set_text("OpenRouter")
-        if remote_reach:
-            self.chip_remote["badge"].set_text("ONLINE")
-            self.chip_remote["badge"].set_css_classes(["hal-badge-nominal"])
-        else:
-            self.chip_remote["badge"].set_text("OFFLINE")
-            self.chip_remote["badge"].set_css_classes(["hal-badge-warning"])
+        is_active = state in ("speaking", "listening")
+        self._set_led_active(self.led_orange, is_active)
+
+        is_processing = state in ("researching", "reflecting", "sleeping")
+        self._set_led_active(self.led_yellow, is_processing)
 
         muted = payload.get("muted", False)
         if self.btn_mute.get_active() != muted:
@@ -278,31 +190,20 @@ class HomeView(Gtk.Box):
             self.btn_sleep.remove_css_class("hal-hud-btn-active")
 
     def update_mood(self, payload: Dict[str, Any]) -> None:
-        """Update from MOOD IPC event."""
+        """Update mood state onto LEDs."""
         mood = payload.get("mood", "nominal")
-        cpu = payload.get("cpu_load", 0.0)
-        self.chip_mood["sub"].set_text(f"CPU {cpu:.2f}")
-        self.chip_mood["badge"].set_text(mood[:7].upper())
         if mood == "nominal":
-            self.chip_mood["badge"].set_css_classes(["hal-badge-nominal"])
+            self._set_led_active(self.led_green, True)
         elif mood == "suspicious":
-            self.chip_mood["badge"].set_css_classes(["hal-badge-warning"])
+            self._set_led_active(self.led_yellow, True)
         else:
-            self.chip_mood["badge"].set_css_classes(["hal-badge-error"])
+            self._set_led_active(self.led_orange, True)
 
     def update_cognitive_activity(self, payload: Dict[str, Any]) -> None:
-        """Update curiosity and second thought records."""
-        q_cur = payload.get("curiosity_done", 0)
-        q_tot = payload.get("curiosity_total", 0)
-        self.chip_curiosity["sub"].set_text(f"{q_cur}/{q_tot} q's")
-
-        st_act = payload.get("intended_action", "standby")
-        st_conf = payload.get("confidence", 0.95)
-        self.lbl_second_thought.set_text(f"Action: {st_act} • Conf: {st_conf:.2f}")
-
+        """Update cognitive activity state onto LEDs."""
         active_q = payload.get("active_question")
         if active_q:
-            self.lbl_question.set_text(f"Q: {active_q[:60]}...")
+            self._set_led_active(self.led_yellow, True)
 
     def _on_start_hal_clicked(self, btn: Gtk.Button) -> None:
         """Trigger HAL background process launch via supported wrapper."""
@@ -312,14 +213,15 @@ class HomeView(Gtk.Box):
         except Exception:
             try:
                 subprocess.Popen(["python3", "-m", "hal9000_inside.cli.main", "run"])
-            except Exception as e:
-                self.status_sublabel.set_text(f"ERR: {e}")
+            except Exception:
+                pass
         GLib.timeout_add(3000, lambda: btn.set_sensitive(True) or False)
 
     def _on_ptt_pressed(self, gesture, n_press, x, y) -> None:
         """PTT button pressed; start renewable lease loop."""
         self._ptt_holding = True
         self.btn_ptt.add_css_class("hal-hud-btn-ptt-active")
+        self._set_led_active(self.led_orange, True)
         self.send_cmd(MessageType.CMD_RENEW_PTT_LEASE, {"duration": 1.2})
         
         # Renewable lease heartbeat every 500ms while held
@@ -331,6 +233,7 @@ class HomeView(Gtk.Box):
         """PTT button released; terminate lease immediately."""
         self._ptt_holding = False
         self.btn_ptt.remove_css_class("hal-hud-btn-ptt-active")
+        self._set_led_active(self.led_orange, False)
         if self._ptt_lease_timer:
             GLib.source_remove(self._ptt_lease_timer)
             self._ptt_lease_timer = None
@@ -357,3 +260,4 @@ class HomeView(Gtk.Box):
         else:
             btn.remove_css_class("hal-hud-btn-active")
         self.send_cmd(MessageType.CMD_SET_MUTE, {"muted": is_muted})
+

@@ -26,10 +26,12 @@ import cairo
 class HalLensWidget(Gtk.DrawingArea):
     """Custom GTK4 DrawingArea rendering HAL's procedural eye with sci-fi HUD accents."""
 
-    def __init__(self, size: int = 110):
+    def __init__(self, size: int = 140):
         super().__init__()
         self.set_content_width(size)
         self.set_content_height(size)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
         self.set_draw_func(self._on_draw)
 
         # Dynamic state

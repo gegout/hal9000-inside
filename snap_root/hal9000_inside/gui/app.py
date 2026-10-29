@@ -34,7 +34,7 @@ class HalWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application, client: IpcClient):
         super().__init__(application=app, title="HAL 9000")
         self.client = client
-        self.set_default_size(360, 480)
+        self.set_default_size(180, 240)
 
         # Intercept close-request to hide instead of terminate
         self.connect("close-request", self._on_close_request)
