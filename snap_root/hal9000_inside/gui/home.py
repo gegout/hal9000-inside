@@ -38,31 +38,7 @@ class HomeView(Gtk.Box):
         self.set_margin_start(4)
         self.set_margin_end(4)
 
-        # 1. Disconnection / Offline Banner (revealed only if HAL unreachable)
-        self.banner_revealer = Gtk.Revealer()
-        self.banner_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        banner_box.add_css_class("hal-offline-banner")
-        
-        banner_icon = Gtk.Image.new_from_icon_name("network-server-symbolic")
-        banner_icon.set_pixel_size(12)
-        banner_box.append(banner_icon)
-
-        banner_lbl = Gtk.Label(label="OFFLINE", xalign=0.0)
-        banner_lbl.set_hexpand(True)
-        banner_box.append(banner_lbl)
-
-        start_btn = Gtk.Button()
-        start_btn.set_icon_name("media-playback-start-symbolic")
-        start_btn.set_tooltip_text("Start HAL")
-        start_btn.add_css_class("suggested-action")
-        start_btn.connect("clicked", self._on_start_hal_clicked)
-        banner_box.append(start_btn)
-
-        self.banner_revealer.set_child(banner_box)
-        self.append(self.banner_revealer)
-
-        # 2. Central Dominant Eye Lens (clickable to toggle HAL run / shutdown)
+        # 1. Central Dominant Eye Lens (clickable to toggle HAL run / shutdown)
         self.lens = HalLensWidget(size=140, on_click=self._on_lens_clicked)
         self.lens.set_vexpand(True)
         self.lens.set_hexpand(True)
@@ -155,7 +131,6 @@ class HomeView(Gtk.Box):
         self._connected = connected
         if connected:
             self._starting_hal = False
-        self.banner_revealer.set_reveal_child(not connected)
         if not connected:
             self.lens.set_state("disconnected")
             self.lens.set_tooltip_text("HAL 9000 Disconnected — Click to Run HAL")
@@ -211,12 +186,6 @@ class HomeView(Gtk.Box):
         active_q = payload.get("active_question")
         if active_q:
             self._set_led_active(self.led_yellow, True)
-
-    def _on_start_hal_clicked(self, btn: Gtk.Button) -> None:
-        """Trigger HAL background process launch via supported wrapper."""
-        btn.set_sensitive(False)
-        self._start_hal_process()
-        GLib.timeout_add(3000, lambda: btn.set_sensitive(True) or False)
 
     def _start_hal_process(self) -> None:
         """Spawn the HAL voice assistant process if not already running or starting."""

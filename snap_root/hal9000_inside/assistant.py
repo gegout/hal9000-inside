@@ -730,7 +730,7 @@ class Hal9000Assistant:
 
 
                 # Half-duplex gating: skip capture if HAL is speaking or in cooldown, or mic is muted
-                if not full_duplex_enabled and not self.audio_ctrl.can_capture():
+                if not self.audio_ctrl.can_capture():
                     if len(current_audio_buffer) > 0:
                         if was_ptt_active and len(current_audio_buffer) > 16000 * 2 * 0.4:
                             last_speech_time = time.monotonic()
@@ -773,19 +773,16 @@ class Hal9000Assistant:
                         self.vad.reset()
                         self._user_speaking_now = False
 
-                        if full_duplex_enabled:
-                            active_turn_task = asyncio.create_task(_run_turn_bg(audio_to_transcribe, speech_end_ns))
-                        else:
-                            self.scheduler.on_turn_start()
-                            self._turn_active = True
-                            try:
-                                await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
-                            finally:
-                                self._turn_active = False
-                                self.scheduler.on_turn_end()
-                                last_speech_time = time.monotonic()
-                            capture.purge_buffered()
-                            self.ui.set_state("LISTENING")
+                        self.scheduler.on_turn_start()
+                        self._turn_active = True
+                        try:
+                            await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
+                        finally:
+                            self._turn_active = False
+                            self.scheduler.on_turn_end()
+                            last_speech_time = time.monotonic()
+                        capture.purge_buffered()
+                        self.ui.set_state("LISTENING")
                         continue
 
                 was_ptt_active = self.audio_ctrl.push_to_talk_active
