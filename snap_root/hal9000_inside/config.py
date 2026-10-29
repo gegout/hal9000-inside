@@ -197,3 +197,77 @@ def load_config(config_path: str = CONFIG_PATH) -> Dict[str, Any]:
         import logging
         logging.getLogger(__name__).warning(f"Could not parse config from {resolved_path} ({e}), using defaults.")
         return tomllib.loads(DEFAULT_CONFIG_TOML)
+
+
+def get_default_config() -> Dict[str, Any]:
+    """Return default configuration dictionary."""
+    return tomllib.loads(DEFAULT_CONFIG_TOML)
+
+
+def save_config_atomic(updates: Dict[str, Any], config_path: str = CONFIG_PATH) -> Dict[str, Any]:
+    """Atomically update config.toml preserving existing formatting and comments.
+    
+    `updates` is a dictionary structured by section, e.g.:
+    {
+        "cli": {"auto_mode": True, "barge_in": "auto"},
+        "engine.llm": {"local_port": 8366}
+    }
+    """
+    import re
+    import tempfile
+
+    resolved_path = ensure_config_file(config_path)
+    p = Path(resolved_path)
+
+    content = p.read_text(encoding="utf-8")
+
+    def _update_section_key(text: str, section: str, key: str, val: Any) -> str:
+        sec_pattern = re.compile(rf'(\[{re.escape(section)}\][\s\S]*?)(?=\n\[|\Z)')
+        m = sec_pattern.search(text)
+        if not m:
+            # Section not found, append it
+            val_repr = _format_toml_val(val)
+            return text.rstrip() + f"\n\n[{section}]\n{key} = {val_repr}\n"
+
+        sec_text = m.group(1)
+        val_repr = _format_toml_val(val)
+        line_pattern = re.compile(rf'^(?P<indent>\s*){re.escape(key)}\s*=\s*[^#\n]+(?P<comment>\s*#.*)?$', re.MULTILINE)
+        if line_pattern.search(sec_text):
+            new_sec_text = line_pattern.sub(rf'\g<indent>{key} = {val_repr}\g<comment>', sec_text)
+        else:
+            new_sec_text = sec_text.rstrip() + f"\n{key} = {val_repr}\n"
+        return text[:m.start()] + new_sec_text + text[m.end():]
+
+    def _format_toml_val(v: Any) -> str:
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        elif isinstance(v, (int, float)):
+            return str(v)
+        elif isinstance(v, str):
+            escaped = v.replace('"', '\\"')
+            return f'"{escaped}"'
+        elif isinstance(v, list):
+            items = ", ".join(_format_toml_val(i) for i in v)
+            return f"[{items}]"
+        return str(v)
+
+    # Flatten nested dictionaries if needed
+    for sec_or_group, items in updates.items():
+        if isinstance(items, dict):
+            for k, v in items.items():
+                if isinstance(v, dict):
+                    nested_sec = f"{sec_or_group}.{k}"
+                    for sub_k, sub_v in v.items():
+                        content = _update_section_key(content, nested_sec, sub_k, sub_v)
+                else:
+                    content = _update_section_key(content, sec_or_group, k, v)
+
+    # Atomic write via temporary file
+    temp_dir = p.parent
+    with tempfile.NamedTemporaryFile("w", dir=temp_dir, delete=False, encoding="utf-8") as tf:
+        tf.write(content)
+        temp_name = tf.name
+
+    os.replace(temp_name, str(p))
+    os.chmod(str(p), 0o644)
+    return load_config(config_path)

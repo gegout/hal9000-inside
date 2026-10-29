@@ -2894,6 +2894,37 @@ class Hal9000Assistant:
                 asyncio.create_task(self._process_text_turn(user_text))
             return {"status": "accepted"}
 
+        elif m_type == MessageType.CMD_GET_CONFIG:
+            from .config import load_config, get_default_config
+            cfg = load_config()
+            defaults = get_default_config()
+            return {"config": cfg, "defaults": defaults}
+
+        elif m_type == MessageType.CMD_APPLY_CONFIG:
+            from .config import save_config_atomic, load_config
+            updates = payload.get("updates", {})
+            saved_cfg = save_config_atomic(updates)
+            # Live apply safe changes where applicable
+            if "cli" in updates:
+                cli_up = updates["cli"]
+                if "barge_in" in cli_up and hasattr(self, "barge_in_detector") and self.barge_in_detector:
+                    mode_str = cli_up["barge_in"]
+                    if mode_str == "off":
+                        self.barge_in_detector.mode = BargeInMode.OFF
+                    elif mode_str == "on":
+                        self.barge_in_detector.mode = BargeInMode.ON
+                    else:
+                        self.barge_in_detector.mode = BargeInMode.AUTO
+                if "brain_view" in cli_up and hasattr(self, "brain_view") and self.brain_view:
+                    self.brain_view.set_mode(cli_up["brain_view"])
+            return {"status": "applied", "config": saved_cfg}
+
+        elif m_type == MessageType.CMD_RESTORE_DEFAULT_CONFIG:
+            from .config import get_default_config, save_config_atomic
+            defaults = get_default_config()
+            saved_cfg = save_config_atomic(defaults)
+            return {"status": "restored", "config": saved_cfg}
+
         return {"status": "ok"}
 
     async def _process_text_turn(self, user_text: str) -> None:

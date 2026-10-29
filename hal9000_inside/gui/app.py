@@ -91,8 +91,8 @@ class HalWindow(Adw.ApplicationWindow):
             self.dreams_view, "dreams", "Sleep", "weather-clear-night-symbolic"
         )
 
-        # Settings View (Gated/Disabled for Run A)
-        self.settings_view = SettingsView()
+        # Settings View (Run B - Fully Implemented)
+        self.settings_view = SettingsView(send_cmd=self._send_command)
         self.view_stack.add_titled_with_icon(
             self.settings_view, "settings", "Setup", "emblem-system-symbolic"
         )

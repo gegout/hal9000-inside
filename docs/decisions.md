@@ -267,3 +267,27 @@ This document records implementation decisions resolved autonomously during the 
     * 🟢 **Green**: Systems nominal / Local model online and ready
   - GNOME shortcut F9 registered globally via `org.gnome.settings-daemon.plugins.media-keys` pointing to `/home/cgegout/.local/bin/hal9000-inside gui --toggle`.
 
+---
+
+## Decision 20: Complete Settings Interface, Schema Sharing, and Atomic Configuration Service (Run B)
+- **Context**: Stage 5 (Run B) mandates a complete Settings view within the main GTK4/Libadwaita window (`Adw.PreferencesPage` and `Adw.PreferencesGroup`). It must expose all supported user-configurable parameters across models, audio, dialogue, cognition, vector memory, research, and logging. Settings changes must be applied cleanly, validated against the typed schema, and persisted atomically without duplicating state or corrupting `config.toml`.
+- **Resolution**:
+  - **Shared Typed Schema & Defaults**:
+    - `hal9000_inside/config.py` provides `get_default_config()` and `save_config_atomic(updates, config_path)`.
+    - Updates are validated and written to a temporary file in the target directory (`f"{config_path}.tmp"`) before performing an atomic rename via `os.replace()`, preventing half-written or corrupted configuration files if the GUI or system crashes.
+  - **Asynchronous IPC Configuration Channel**:
+    - Extended protocol with `CMD_GET_CONFIG`, `CMD_APPLY_CONFIG`, and `CMD_RESTORE_DEFAULT_CONFIG`.
+    - HAL assistant core receives config updates over the IPC socket, persists them atomically, and dynamically applies live settings (such as barge-in sensitivity and brain view stdout modes) without requiring a full process restart.
+  - **Adw.PreferencesGroup Organization**:
+    - *Models and Inference*: Engine selection (`auto`, `intel-gpu`, `intel-cpu`, `nvidia-gpu`), local port, remote model fallback.
+    - *Voice and Audio*: Barge-in mode (`auto`, `on`, `off`), capture device, playback device.
+    - *Dialogue*: Continuous voice conversation toggle, inactivity sleep timeout.
+    - *Cognition and Dreams*: Sleep max duration, token budget, max web fetches.
+    - *Memory and Vectors*: Retrieval top-K memories.
+    - *Research and Tools*: Wikipedia language (`en`, `fr`), timeout seconds.
+    - *Interface and Logging*: Brain view stdout mode (`compact`, `full`, `off`), JSONL log path.
+  - **Dirty State Tracking & Restoration**:
+    - Tracks unsaved user edits with `_mark_dirty()`. Top action bar exposes sensitive `Apply`, `Cancel`, and `Restore Defaults` buttons.
+    - `Restore Defaults` stages default values from `DEFAULT_CONFIG_TOML` into the UI for explicit user confirmation and application.
+
+
