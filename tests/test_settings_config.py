@@ -53,6 +53,13 @@ def test_ipc_config_protocol_types():
     assert MessageType.CMD_GET_CONFIG == "CMD_GET_CONFIG"
     assert MessageType.CMD_APPLY_CONFIG == "CMD_APPLY_CONFIG"
     assert MessageType.CMD_RESTORE_DEFAULT_CONFIG == "CMD_RESTORE_DEFAULT_CONFIG"
+    assert MessageType.CMD_SHUTDOWN == "CMD_SHUTDOWN"
+
+    msg = IpcMessage(MessageType.CMD_SHUTDOWN, payload={})
+    data = msg.serialize()
+    parsed = IpcMessage.parse_line(data)
+    assert parsed is not None
+    assert parsed.type == MessageType.CMD_SHUTDOWN
 
     msg = IpcMessage(MessageType.CMD_APPLY_CONFIG, payload={"updates": {"cli": {"barge_in": "on"}}})
     data = msg.serialize()

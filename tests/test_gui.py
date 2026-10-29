@@ -18,7 +18,8 @@ except Exception:
 @pytest.mark.skipif(not HAS_GTK, reason="PyGObject/GTK4/libadwaita not available in current python")
 def test_gtk_lens_widget_instantiation():
     from hal9000_inside.gui.lens import HalLensWidget
-    lens = HalLensWidget(size=120)
+    clicked = []
+    lens = HalLensWidget(size=120, on_click=lambda: clicked.append(True))
     assert lens is not None
     lens.set_amplitude(0.5)
     assert lens._target_amplitude == 0.5
@@ -26,6 +27,10 @@ def test_gtk_lens_widget_instantiation():
     assert lens._state == "speaking"
     lens.set_state("disconnected")
     assert lens._state == "disconnected"
+
+    # Simulate click
+    lens._on_clicked(None, 1, 0, 0)
+    assert len(clicked) == 1
 
 
 @pytest.mark.skipif(not HAS_GTK, reason="PyGObject/GTK4/libadwaita not available in current python")

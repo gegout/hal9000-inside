@@ -28,6 +28,8 @@ class HomeView(Gtk.Box):
     def __init__(self, send_cmd: Callable[[str, Dict[str, Any]], Any]):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.send_cmd = send_cmd
+        self._connected = False
+        self._starting_hal = False
         self._ptt_lease_timer: Optional[int] = None
         self._ptt_holding = False
 
@@ -60,8 +62,8 @@ class HomeView(Gtk.Box):
         self.banner_revealer.set_child(banner_box)
         self.append(self.banner_revealer)
 
-        # 2. Central Dominant Eye Lens
-        self.lens = HalLensWidget(size=140)
+        # 2. Central Dominant Eye Lens (clickable to toggle HAL run / shutdown)
+        self.lens = HalLensWidget(size=140, on_click=self._on_lens_clicked)
         self.lens.set_vexpand(True)
         self.lens.set_hexpand(True)
         self.append(self.lens)
@@ -150,15 +152,20 @@ class HomeView(Gtk.Box):
 
     def set_connected(self, connected: bool) -> None:
         """Update view connection state."""
+        self._connected = connected
+        if connected:
+            self._starting_hal = False
         self.banner_revealer.set_reveal_child(not connected)
         if not connected:
             self.lens.set_state("disconnected")
+            self.lens.set_tooltip_text("HAL 9000 Disconnected — Click to Run HAL")
             self._set_led_active(self.led_red, True)
             self._set_led_active(self.led_green, False)
             self._set_led_active(self.led_orange, False)
             self._set_led_active(self.led_yellow, False)
         else:
             self.lens.set_state("idle")
+            self.lens.set_tooltip_text("HAL 9000 Active (Listening/Speaking) — Click to Shut Down")
             self._set_led_active(self.led_red, False)
             self._set_led_active(self.led_green, True)
 
@@ -208,6 +215,20 @@ class HomeView(Gtk.Box):
     def _on_start_hal_clicked(self, btn: Gtk.Button) -> None:
         """Trigger HAL background process launch via supported wrapper."""
         btn.set_sensitive(False)
+        self._start_hal_process()
+        GLib.timeout_add(3000, lambda: btn.set_sensitive(True) or False)
+
+    def _start_hal_process(self) -> None:
+        """Spawn the HAL voice assistant process if not already running or starting."""
+        if self._starting_hal:
+            return
+        self._starting_hal = True
+        
+        # Visually indicate startup by illuminating lens with listening/activating glow
+        self.lens.set_state("listening")
+        self._set_led_active(self.led_yellow, True)
+        self._set_led_active(self.led_red, False)
+
         try:
             subprocess.Popen(["hal9000-inside", "run"])
         except Exception:
@@ -215,7 +236,28 @@ class HomeView(Gtk.Box):
                 subprocess.Popen(["python3", "-m", "hal9000_inside.cli.main", "run"])
             except Exception:
                 pass
-        GLib.timeout_add(3000, lambda: btn.set_sensitive(True) or False)
+
+        # Reset starting flag after 5 seconds if connection hasn't completed
+        def _reset_starting():
+            if not self._connected:
+                self._starting_hal = False
+                self.lens.set_state("disconnected")
+                self._set_led_active(self.led_red, True)
+                self._set_led_active(self.led_yellow, False)
+            return False
+        GLib.timeout_add(5000, _reset_starting)
+
+    def _on_lens_clicked(self) -> None:
+        """Clicking central red lens toggles HAL lifecycle: run when disconnected, shutdown when running."""
+        if not self._connected:
+            # HAL is not running -> run HAL9000
+            self._start_hal_process()
+        else:
+            # HAL is running -> gracefully shut it down
+            self.send_cmd(MessageType.CMD_SHUTDOWN, {})
+            # Set lens to shutting down/dormant
+            self.lens.set_state("disconnected")
+            self._connected = False
 
     def _on_ptt_pressed(self, gesture, n_press, x, y) -> None:
         """PTT button pressed; start renewable lease loop."""

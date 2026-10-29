@@ -2925,6 +2925,22 @@ class Hal9000Assistant:
             saved_cfg = save_config_atomic(defaults)
             return {"status": "restored", "config": saved_cfg}
 
+        elif m_type == MessageType.CMD_SHUTDOWN:
+            logger.info("Shutdown command received via IPC. Stopping HAL assistant...")
+            self.running = False
+            self._cancel_current = True
+            try:
+                self.tts.cancel()
+                self.playback.stop()
+            except Exception:
+                pass
+            if self.is_sleeping:
+                try:
+                    self.sleep_manager.request_wake()
+                except Exception:
+                    pass
+            return {"status": "shutting_down"}
+
         return {"status": "ok"}
 
     async def _process_text_turn(self, user_text: str) -> None:

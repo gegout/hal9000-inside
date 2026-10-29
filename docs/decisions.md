@@ -290,4 +290,16 @@ This document records implementation decisions resolved autonomously during the 
     - Tracks unsaved user edits with `_mark_dirty()`. Top action bar exposes sensitive `Apply`, `Cancel`, and `Restore Defaults` buttons.
     - `Restore Defaults` stages default values from `DEFAULT_CONFIG_TOML` into the UI for explicit user confirmation and application.
 
+---
+
+## Decision 21: Interactive Central Red Lens Lifecycle Control (Run and Shutdown)
+- **Context**: The desktop UI requires a seamless, intuitive sci-fi interaction flow: clicking the central red HAL eye lens must run HAL 9000 if it is offline, illuminate the lens into active listening/speaking mode, and shut down HAL 9000 gracefully when clicked again.
+- **Resolution**:
+  - `HalLensWidget` ([hal9000_inside/gui/lens.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/gui/lens.py)) incorporates a `Gtk.GestureClick` controller with pointer cursor feedback and an `on_click` callback.
+  - `HomeView` ([hal9000_inside/gui/home.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/gui/home.py)) registers `_on_lens_clicked()`:
+    - **When Disconnected**: Spawns `hal9000-inside run`, sets the lens to active glowing illumination (`listening` amber glow), and transitions to `idle` ruby illumination once the IPC stream connects.
+    - **When Running**: Sends `CMD_SHUTDOWN` over IPC, instructing HAL core to cleanly cancel speech, stop playback, flush state, and terminate its loop. The lens returns to dormant disconnected dark ruby.
+  - Protocol ([hal9000_inside/ipc/protocol.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/ipc/protocol.py)) and Core ([hal9000_inside/assistant.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/assistant.py)) define and handle `CMD_SHUTDOWN`.
+
+
 

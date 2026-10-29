@@ -15,7 +15,7 @@ Features:
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Callable, Optional
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -26,7 +26,7 @@ import cairo
 class HalLensWidget(Gtk.DrawingArea):
     """Custom GTK4 DrawingArea rendering HAL's procedural eye with sci-fi HUD accents."""
 
-    def __init__(self, size: int = 140):
+    def __init__(self, size: int = 140, on_click: Optional[Callable[[], None]] = None):
         super().__init__()
         self.set_content_width(size)
         self.set_content_height(size)
@@ -41,9 +41,31 @@ class HalLensWidget(Gtk.DrawingArea):
         self._smoothed_intensity: float = 0.0
         self._animation_tick_id: Optional[int] = None
         self._pulse_phase: float = 0.0
+        self._on_click = on_click
+
+        # Interaction & cursor
+        self.set_focusable(True)
+        try:
+            self.set_cursor_from_name("pointer")
+        except Exception:
+            pass
+
+        # Click gesture controller for activating/shutting down HAL
+        click_gesture = Gtk.GestureClick.new()
+        click_gesture.connect("released", self._on_clicked)
+        self.add_controller(click_gesture)
 
         # Start animation frame callback for smooth 60fps decay/interpolation
         self.add_tick_callback(self._on_tick)
+
+    def set_on_click(self, callback: Callable[[], None]) -> None:
+        """Register click handler for lens interaction."""
+        self._on_click = callback
+
+    def _on_clicked(self, gesture, n_press, x, y) -> None:
+        """Handle user click on the central red lens."""
+        if self._on_click:
+            self._on_click()
 
     def set_amplitude(self, amp: float) -> None:
         """Update target amplitude from 25 Hz RMS envelope (0.0 to 1.0)."""
