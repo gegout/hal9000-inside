@@ -301,5 +301,19 @@ This document records implementation decisions resolved autonomously during the 
     - **When Running**: Sends `CMD_SHUTDOWN` over IPC, instructing HAL core to cleanly cancel speech, stop playback, flush state, and terminate its loop. The lens returns to dormant disconnected dark ruby.
   - Protocol ([hal9000_inside/ipc/protocol.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/ipc/protocol.py)) and Core ([hal9000_inside/assistant.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/assistant.py)) define and handle `CMD_SHUTDOWN`.
 
+---
+
+## Decision 22: Removal of Barge-In & Echo Cancellation and Hardened Lens Activation
+- **Context**: The user identified that clicking the central lens failed to launch HAL 9000 because background zombie processes from earlier sessions held file locks on embedded Qdrant (`qdrant_storage/.lock`). Additionally, the acoustic echo cancellation and barge-in detector were falsely triggering on HAL's own Piper TTS playback audio (`barge_in_interrupted`), repeatedly cutting off HAL's answers after a couple of syllables.
+- **Resolution**:
+  - **Removal of Barge-In and Echo Cancellation**:
+    - Completely disabled barge-in and host echo cancellation across [assistant.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/assistant.py), [settings.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/gui/settings.py), and CLI configurations.
+    - HAL reverts strictly to clean half-duplex turn-taking: microphone capture is muted and buffered audio is purged during Piper TTS playback, preventing speaker bleed from entering VAD.
+  - **Hardened Subprocess Spawning**:
+    - Updated `HomeView._start_hal_process()` in [home.py](file:///home/cgegout/projects/hal9000-inside/hal9000_inside/gui/home.py) to check executable availability in order (`/home/cgegout/.local/bin/hal9000-inside`, `hal9000-inside`, venv python), launch in a detached process group (`start_new_session=True`), and redirect outputs to `~/.local/share/hal9000-inside/logs/gui_spawn.log` for debugging.
+  - **Verification**:
+    - All end-to-end assistant tests ([tests/test_assistant_e2e.py](file:///home/cgegout/projects/hal9000-inside/tests/test_assistant_e2e.py)), sleep mode tests ([tests/e2e/test_sleep_mode.py](file:///home/cgegout/projects/hal9000-inside/tests/e2e/test_sleep_mode.py)), IPC tests ([tests/test_ipc.py](file:///home/cgegout/projects/hal9000-inside/tests/test_ipc.py)), audio tests ([tests/test_audio.py](file:///home/cgegout/projects/hal9000-inside/tests/test_audio.py)), and GUI tests ([tests/test_gui.py](file:///home/cgegout/projects/hal9000-inside/tests/test_gui.py)) pass cleanly.
+
+
 
 

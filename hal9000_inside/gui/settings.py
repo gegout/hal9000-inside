@@ -138,20 +138,7 @@ class SettingsView(Gtk.Box):
     def _build_audio_group(self) -> None:
         group = Adw.PreferencesGroup()
         group.set_title("Voice and Audio")
-        group.set_description("Audio capture, synthesis, and barge-in")
-
-        # Barge-In Mode Dropdown
-        barge_row = Adw.ComboRow()
-        barge_row.set_title("Barge-In")
-        barge_row.set_subtitle("Interrupt speech by talking")
-        modes = ["auto", "on", "off"]
-        model = Gtk.StringList.new(modes)
-        barge_row.set_model(model)
-        cur_barge = self._effective_config.get("cli", {}).get("barge_in", "auto")
-        if cur_barge in modes:
-            barge_row.set_selected(modes.index(cur_barge))
-        barge_row.connect("notify::selected", lambda r, p: self._mark_dirty("cli", "barge_in", modes[r.get_selected()]))
-        group.add(barge_row)
+        group.set_description("Audio capture, synthesis, and sound hardware")
 
         # Capture Device Name
         cap_row = Adw.EntryRow()

@@ -220,7 +220,7 @@ class HomeView(Gtk.Box):
 
     def _start_hal_process(self) -> None:
         """Spawn the HAL voice assistant process if not already running or starting."""
-        if self._starting_hal:
+        if self._starting_hal or self._connected:
             return
         self._starting_hal = True
         
@@ -229,15 +229,41 @@ class HomeView(Gtk.Box):
         self._set_led_active(self.led_yellow, True)
         self._set_led_active(self.led_red, False)
 
-        try:
-            subprocess.Popen(["hal9000-inside", "run"])
-        except Exception:
-            try:
-                subprocess.Popen(["python3", "-m", "hal9000_inside.cli.main", "run"])
-            except Exception:
-                pass
+        import os
+        from pathlib import Path
 
-        # Reset starting flag after 5 seconds if connection hasn't completed
+        log_dir = Path.home() / ".local" / "share" / "hal9000-inside" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "gui_spawn.log"
+
+        # Determine launcher candidates in priority order
+        candidates = [
+            ["/home/cgegout/.local/bin/hal9000-inside", "run"],
+            ["hal9000-inside", "run"],
+            ["/home/cgegout/projects/hal9000-inside/.venv/bin/python", "-m", "hal9000_inside.cli.main", "run"],
+        ]
+
+        spawned = False
+        with open(log_file, "a", encoding="utf-8") as lf:
+            lf.write(f"\n--- [GUI Lens Click Launch at {time.strftime('%Y-%m-%d %H:%M:%S')}] ---\n")
+            for cmd in candidates:
+                exe = cmd[0]
+                if exe.startswith("/") and not os.path.exists(exe):
+                    continue
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        stdout=lf,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    spawned = True
+                    lf.write(f"Spawned successfully via: {cmd}\n")
+                    break
+                except Exception as ex:
+                    lf.write(f"Failed to spawn {cmd}: {ex}\n")
+
+        # Reset starting flag after 6 seconds if connection hasn't completed
         def _reset_starting():
             if not self._connected:
                 self._starting_hal = False
@@ -245,7 +271,7 @@ class HomeView(Gtk.Box):
                 self._set_led_active(self.led_red, True)
                 self._set_led_active(self.led_yellow, False)
             return False
-        GLib.timeout_add(5000, _reset_starting)
+        GLib.timeout_add(6000, _reset_starting)
 
     def _on_lens_clicked(self) -> None:
         """Clicking central red lens toggles HAL lifecycle: run when disconnected, shutdown when running."""

@@ -213,6 +213,44 @@ def cmd_import_key(args):
     return 0
 
 
+def cmd_gui(args):
+    """Launch or toggle the HAL 9000 GTK4 desktop interface."""
+    import os
+    import subprocess
+    import sys
+
+    # If running inside a Python environment without PyGObject (gi), bridge to system python3
+    has_gi = False
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        has_gi = True
+    except Exception:
+        has_gi = False
+
+    gui_args = []
+    if getattr(args, "toggle", False):
+        gui_args.append("--toggle")
+
+    if has_gi:
+        from hal9000_inside.gui.app import main as gui_main
+        sys.argv = ["hal9000-inside-gui"] + gui_args
+        return gui_main(sys.argv)
+    else:
+        # Re-exec via /usr/bin/python3 which has system PyGObject on Ubuntu 26.04
+        system_py = "/usr/bin/python3"
+        if not os.path.exists(system_py):
+            system_py = "python3"
+        cmd = [system_py, "-m", "hal9000_inside.gui.app"] + gui_args
+        env = os.environ.copy()
+        # Ensure project root is in PYTHONPATH
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        current_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{repo_root}:{current_pp}" if current_pp else repo_root
+        return subprocess.call(cmd, env=env)
+
+
 def cmd_memory(args):
     """Memory commands: inspect, remember, correct, forget, clear."""
     from hal9000_inside.memory import MemoryStore
@@ -771,6 +809,10 @@ def build_parser() -> argparse.ArgumentParser:
     local_intel_group.add_argument("--intel", dest="intel", action="store_true", default=None, help="Force enable Intel GPU acceleration")
     local_intel_group.add_argument("--no-intel", dest="no_intel", action="store_true", default=None, help="Disable Intel GPU acceleration")
 
+    # gui parser
+    gui_parser = subparsers.add_parser("gui", help="Open or toggle the HAL 9000 desktop instrument interface")
+    gui_parser.add_argument("--toggle", "-t", action="store_true", help="Toggle visibility of the existing GUI window")
+
     return parser
 
 
@@ -796,6 +838,8 @@ def main():
         sys.exit(cmd_run(args))
     elif args.command == "runlocal":
         sys.exit(cmd_runlocal(args))
+    elif args.command == "gui":
+        sys.exit(cmd_gui(args))
     else:
         parser.print_help()
 

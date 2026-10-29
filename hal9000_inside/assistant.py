@@ -32,6 +32,7 @@ from hal9000_inside.audio import (
     BargeInEventTimestamps,
     BargeInMode,
     HalfDuplexAudioController,
+    HostAecStatus,
     PwCatSink,
     PwCatSource,
     SimpleVAD,
@@ -377,63 +378,23 @@ class Hal9000Assistant:
             else float(cfg_llm.get("second_thought_grace_seconds", 2.0))
         )
 
-        # Barge-in capability resolution (--barge-in auto|on|off)
-        raw_barge_in = (
-            barge_in_mode
-            or (cfg_cli_runlocal.get("barge_in") if self.local_only else None)
-            or cfg_cli.get("barge_in")
-            or "auto"
+        # Half-duplex turn-taking: Barge-in and echo cancellation disabled per user specification.
+        self.requested_barge_in_mode = "off"
+        self.barge_in_capability = BargeInCapabilityResolution(
+            requested_mode=BargeInMode.OFF,
+            effective_mode=BargeInMode.OFF,
+            supported=False,
+            active_strategy="half_duplex_off",
+            reason="Barge-in and echo cancellation disabled for clean half-duplex operation",
+            device_fingerprint="disabled",
+            host_aec=HostAecStatus(available=False, backend="none", reason="Disabled"),
         )
-        self.requested_barge_in_mode = str(raw_barge_in).lower().strip()
-        profile_dir = Path(getattr(self.memory, "data_dir", data_dir))
-        self.barge_in_profile_path = profile_dir / "barge_in_profile.json"
-        native_tts_sr = int(getattr(self.tts, "sample_rate", piper_rate) or piper_rate)
-        self.barge_in_capability: BargeInCapabilityResolution = resolve_barge_in_capability(
-            self.requested_barge_in_mode,
-            profile_path=self.barge_in_profile_path,
-            input_device=self.capture_device,
-            output_device=self.playback_device,
-            capture_sample_rate=int(cfg_audio.get("sample_rate", 16000)),
-            playback_sample_rate=native_tts_sr,
-        )
-        if self.barge_in_capability.requested_mode == BargeInMode.ON and not self.barge_in_capability.supported:
-            raise RuntimeError(
-                f"Barge-in mode '--barge-in on' requested, but current audio configuration is unsupported: "
-                f"{self.barge_in_capability.reason}"
-            )
-
-        cal_prof = self.barge_in_capability.calibration
-        self.barge_in_detector = BargeInDetector(
-            sample_rate=int(cfg_audio.get("sample_rate", 16000)),
-            frame_duration_ms=int(cfg_audio.get("vad_frame_duration_ms", 30)),
-            onset_hysteresis_frames=int(cfg_audio.get("barge_in_onset_frames", 3)),
-            pre_roll_ms=int(cfg_audio.get("barge_in_preroll_ms", 450)),
-            echo_attenuation_ratio=(cal_prof.attenuation_ratio if cal_prof else 0.25),
-            echo_delay_ms=(cal_prof.estimated_delay_ms if cal_prof else 30.0),
-        )
-
-        # If host AEC is active and no explicit audio_sink/audio_source was injected, route via PipeWire AEC nodes
-        if (
-            self.barge_in_capability.effective_mode == BargeInMode.ON
-            and self.barge_in_capability.active_strategy == "host_aec"
-            and self.barge_in_capability.host_aec.backend == "pipewire"
-        ):
-            if audio_sink is None:
-                self.playback = PwCatSink(
-                    sample_rate=native_tts_sr,
-                    target_node=self.barge_in_capability.host_aec.aec_sink_name,
-                    reference_callback=self.barge_in_detector.feed_reference_pcm,
-                )
-            if audio_source is None:
-                self.audio_source = PwCatSource(
-                    sample_rate=int(cfg_audio.get("sample_rate", 16000)),
-                    target_node=self.barge_in_capability.host_aec.aec_source_name,
-                )
-        elif hasattr(self.playback, "reference_callback") and getattr(self.playback, "reference_callback", None) is None:
-            self.playback.reference_callback = self.barge_in_detector.feed_reference_pcm
+        self.barge_in_detector = None
+        self.barge_in_profile_path = None
 
         # Wrap playback in MeteredAudioSink to measure and stream dynamic RMS envelope to GUI
         from .audio import MeteredAudioSink
+        native_tts_sr = int(getattr(self.tts, "sample_rate", piper_rate) or piper_rate)
         self.metered_playback = MeteredAudioSink(
             wrapped_sink=self.playback,
             amplitude_callback=self._broadcast_amplitude,
@@ -782,56 +743,7 @@ class Hal9000Assistant:
                     await self.enter_sleep()
                     continue
 
-                full_duplex_enabled = (
-                    self.barge_in_capability.effective_mode == BargeInMode.ON
-                    and self.barge_in_detector.unreliable_reason is None
-                )
 
-                # If echo protection became unreliable during playback, disable hands-free barge-in and expose why
-                if (
-                    self.barge_in_capability.effective_mode == BargeInMode.ON
-                    and self.barge_in_detector.unreliable_reason is not None
-                ):
-                    self.barge_in_capability.effective_mode = BargeInMode.OFF
-                    self.barge_in_capability.supported = False
-                    self.barge_in_capability.reason = self.barge_in_detector.unreliable_reason
-                    self.ui.show_warning(f"Barge-in disabled: {self.barge_in_detector.unreliable_reason}")
-                    full_duplex_enabled = False
-
-                # Full-duplex barge-in monitoring while HAL is playing audio or turn is active
-                if full_duplex_enabled and (self.audio_ctrl.is_playing or active_turn_task is not None):
-                    if not self.audio_ctrl.muted and not self._user_speaking_now:
-                        barge_triggered, ev_ts = self.barge_in_detector.process_duplex_frame(
-                            frame,
-                            playback_active=self.audio_ctrl.is_playing,
-                        )
-                        if barge_triggered:
-                            abort_ns = self.abort_active_speech("barge_in")
-                            if ev_ts is not None:
-                                ev_ts.playback_abort_ns = abort_ns
-                                ev_ts.last_audible_sample_ns = getattr(self.playback, "last_audible_sample_ns", 0) or abort_ns
-                                self.last_barge_in_timestamps = ev_ts
-                            if active_turn_task is not None and not active_turn_task.done():
-                                # Give active turn task a brief cooperative moment to finalize its interrupted report
-                                try:
-                                    await asyncio.wait_for(active_turn_task, timeout=0.08)
-                                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                                    active_turn_task.cancel()
-                                active_turn_task = None
-                            # Preserve captured pre-roll from BargeInDetector and continue accumulating user utterance
-                            current_audio_buffer.clear()
-                            for pre_f in self.barge_in_detector.get_pre_roll_frames():
-                                current_audio_buffer.extend(pre_f)
-                            self._user_speaking_now = True
-                            self.vad.is_speaking = True
-                            self.vad.speech_frame_count = self.vad.min_speech_frames
-                            self.vad.silence_frame_count = 0
-                            last_speech_time = time.monotonic()
-                            self.scheduler.on_speech_start()
-                            continue
-                        else:
-                            # Still playing HAL speech without user barge-in: do not feed HAL voice into primary VAD
-                            continue
 
                 # Half-duplex gating: skip capture if HAL is speaking or in cooldown, or mic is muted
                 if not full_duplex_enabled and not self.audio_ctrl.can_capture():
@@ -925,8 +837,6 @@ class Hal9000Assistant:
                 else:
                     self.scheduler.on_speech_end()
                     preroll_buffer.append(frame)
-                    if full_duplex_enabled:
-                        self.barge_in_detector.process_duplex_frame(frame, playback_active=False)
                     if not self.audio_ctrl.is_playing:
                         await self.scheduler.run_once()
 
@@ -937,20 +847,16 @@ class Hal9000Assistant:
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
-                    self.barge_in_detector.reset()
                     self._user_speaking_now = False
 
-                    if full_duplex_enabled:
-                        active_turn_task = asyncio.create_task(_run_turn_bg(audio_to_transcribe, speech_end_ns))
-                    else:
-                        self.scheduler.on_turn_start()
-                        self._turn_active = True
-                        try:
-                            await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
-                        finally:
-                            self._turn_active = False
-                            self.scheduler.on_turn_end()
-                            last_speech_time = time.monotonic()
+                    self.scheduler.on_turn_start()
+                    self._turn_active = True
+                    try:
+                        await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
+                    finally:
+                        self._turn_active = False
+                        self.scheduler.on_turn_end()
+                        last_speech_time = time.monotonic()
                         capture.purge_buffered()
                         self.ui.set_state("LISTENING")
 
