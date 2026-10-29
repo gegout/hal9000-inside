@@ -428,6 +428,90 @@ class PwCatSource(AudioSource):
 AlsaPlayback = AplaySink
 
 
+class MeteredAudioSink(AudioSink):
+    """Wraps an AudioSink to measure and publish coalesced 20-30 Hz RMS amplitude envelopes."""
+
+    def __init__(
+        self,
+        wrapped_sink: AudioSink,
+        amplitude_callback: Optional[Callable[[float], None]] = None,
+        sample_rate: int = 22050,
+        frame_rate_hz: int = 25,
+    ):
+        self.wrapped_sink = wrapped_sink
+        self.amplitude_callback = amplitude_callback
+        self.sample_rate = sample_rate
+        self.frame_rate_hz = frame_rate_hz
+        self._muted = False
+
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    @muted.setter
+    def muted(self, val: bool) -> None:
+        self._muted = bool(val)
+
+    def set_amplitude_callback(self, cb: Optional[Callable[[float], None]]) -> None:
+        self.amplitude_callback = cb
+
+    def play_pcm(self, pcm_bytes: bytes) -> None:
+        if self._muted:
+            return
+
+        # Measure RMS envelope in chunks of sample_rate / frame_rate_hz
+        if self.amplitude_callback is not None and len(pcm_bytes) >= 4:
+            try:
+                import numpy as np
+                import threading
+                import time
+
+                chunk_samples = max(64, int(self.sample_rate / self.frame_rate_hz))
+                chunk_bytes = chunk_samples * 2  # 16-bit mono
+                total_len = len(pcm_bytes)
+
+                def _emit_envelope():
+                    idx = 0
+                    interval_s = float(chunk_samples) / float(self.sample_rate)
+                    while idx < total_len:
+                        end = min(total_len, idx + chunk_bytes)
+                        c_raw = pcm_bytes[idx:end]
+                        if len(c_raw) >= 4:
+                            arr = np.frombuffer(c_raw, dtype=np.int16).astype(np.float32) / 32768.0
+                            rms = float(np.sqrt(np.mean(arr ** 2)))
+                            # Normalize smoothly (HAL voice typical RMS is 0.05-0.35)
+                            norm_amp = max(0.0, min(1.0, rms * 3.5))
+                            if self.amplitude_callback:
+                                self.amplitude_callback(norm_amp)
+                        idx = end
+                        time.sleep(interval_s)
+                    # End of playback -> return to 0.0
+                    if self.amplitude_callback:
+                        self.amplitude_callback(0.0)
+
+                threading.Thread(target=_emit_envelope, daemon=True).start()
+            except Exception:
+                pass
+
+        return self.wrapped_sink.play_pcm(pcm_bytes)
+
+    def abort(self) -> None:
+        if self.amplitude_callback:
+            try:
+                self.amplitude_callback(0.0)
+            except Exception:
+                pass
+        return self.wrapped_sink.abort()
+
+    def stop(self) -> None:
+        if self.amplitude_callback:
+            try:
+                self.amplitude_callback(0.0)
+            except Exception:
+                pass
+        return self.wrapped_sink.stop()
+
+
 class WavFileSink(AudioSink):
     """Saves synthesized audio to a WAV file."""
     def __init__(self, file_path: str, sample_rate: int = 22050):

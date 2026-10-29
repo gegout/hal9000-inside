@@ -41,7 +41,7 @@ class LocalServerConfig:
 
     engine: EngineType = "auto"
     host: str = "127.0.0.1"
-    port: int = 8089
+    port: int = 8366
     context_size: int = 4096
     parallel_slots: int = 1
     threads: Optional[int] = None

@@ -8,6 +8,7 @@ while keeping the interactive terminal UI clean and uncluttered.
 import datetime
 import logging
 import os
+import sys
 from typing import Optional
 
 _SESSION_LOG_PATH: Optional[str] = None
@@ -18,7 +19,7 @@ def setup_session_logging(
     log_level: int = logging.INFO,
     console_level: int = logging.WARNING,
 ) -> str:
-    """Initialize root logging with session-stamped file handler and console filter.
+    """Initialize root logging with session-stamped file handler and stderr console filter.
     
     Returns the absolute path to the session log file.
     """
@@ -38,6 +39,11 @@ def setup_session_logging(
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
 
+    # Remove any duplicate pre-existing session console/file handlers before attaching
+    for existing in list(root_logger.handlers):
+        if getattr(existing, "_hal9000_session_handler", False):
+            root_logger.removeHandler(existing)
+
     # File handler: logs INFO, WARNING, ERROR, and DEBUG with timestamps and module names
     file_fmt = logging.Formatter(
         "%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
@@ -51,13 +57,15 @@ def setup_session_logging(
     file_handler = AutoFlushingFileHandler(log_file, encoding="utf-8")
     file_handler.setLevel(log_level)
     file_handler.setFormatter(file_fmt)
+    file_handler._hal9000_session_handler = True
     root_logger.addHandler(file_handler)
 
-    # Console handler: only WARNING or ERROR by default so terminal UI remains uncluttered
-    console_handler = logging.StreamHandler()
+    # Console handler: explicitly routes technical debug logs and tracebacks to stderr (never stdout)
+    console_handler = logging.StreamHandler(sys.stderr)
     console_handler.setLevel(console_level)
     console_fmt = logging.Formatter("[%(levelname)s] %(message)s")
     console_handler.setFormatter(console_fmt)
+    console_handler._hal9000_session_handler = True
     root_logger.addHandler(console_handler)
 
     # Filter third-party noise from terminal

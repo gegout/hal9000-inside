@@ -53,6 +53,8 @@ class MemoryStore:
 
         self.embedder = embedder or MultilingualE5Embedder()
         self._mutation_callbacks: List[Any] = []
+        self._deleted_terms: set = set()
+        self._superseded_terms: Dict[str, str] = {}
         self._init_sqlite()
         self._init_qdrant()
 
@@ -559,6 +561,17 @@ class MemoryStore:
         source_urls: Optional[List[str]] = None,
     ) -> str:
         """Store a long-term fact or preference with passage embedding and v2 metadata."""
+        if getattr(self, "_superseded_terms", None):
+            import re as _re
+            for o_str, n_str in self._superseded_terms.items():
+                if o_str and o_str.lower() in text.lower():
+                    text = _re.sub(_re.escape(o_str), n_str, text, flags=_re.IGNORECASE)
+        if getattr(self, "_deleted_terms", None):
+            import re as _re
+            for d_term in self._deleted_terms:
+                if d_term and d_term.lower() in text.lower():
+                    text = _re.sub(_re.escape(d_term), "[deleted]", text, flags=_re.IGNORECASE)
+
         mem_id = str(uuid.uuid4())
         ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         urls_json = json.dumps(source_urls) if source_urls else None

@@ -300,7 +300,7 @@ def test_e5_e6_retrieval_deadline_fallback_and_nonblocking_persistence():
         fake_local = FakeOpenAIServer()
         fake_local.enqueue_response("Local context snapshot answer is ready immediately.")
         local_client = LLMClient(
-            base_url="http://127.0.0.1:8089/v1",
+            base_url="http://127.0.0.1:8366/v1",
             model="SmolLM3-3B",
             api_key="local",
             transport=fake_local.get_transport(),

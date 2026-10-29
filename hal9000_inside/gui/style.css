@@ -1,0 +1,129 @@
+/* 2001: A Space Odyssey Theme for HAL 9000 Desktop Interface */
+
+window {
+    background-color: #0b0c0e;
+    color: #e0e2e8;
+}
+
+headerbar {
+    background-color: #121418;
+    border-bottom: 1px solid #232730;
+    color: #ffffff;
+}
+
+/* Central Eye Lens Status Text */
+.hal-lens-status {
+    font-family: monospace;
+    font-weight: bold;
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #c0c4ce;
+}
+
+/* Offline / Disconnection Banner */
+.hal-offline-banner {
+    background-color: #381216;
+    border: 1px solid #c01c28;
+    border-radius: 8px;
+    padding: 10px 14px;
+    color: #ffffff;
+}
+
+/* Status Badges */
+.hal-badge-nominal {
+    background-color: rgba(46, 194, 126, 0.18);
+    color: #2ec27e;
+    font-size: 11px;
+    font-weight: bold;
+    border-radius: 6px;
+    padding: 2px 8px;
+}
+
+.hal-badge-warning {
+    background-color: rgba(245, 194, 17, 0.18);
+    color: #f5c211;
+    font-size: 11px;
+    font-weight: bold;
+    border-radius: 6px;
+    padding: 2px 8px;
+}
+
+.hal-badge-error {
+    background-color: rgba(224, 27, 36, 0.22);
+    color: #e01b24;
+    font-size: 11px;
+    font-weight: bold;
+    border-radius: 6px;
+    padding: 2px 8px;
+}
+
+/* Push to Talk Button */
+.hal-ptt-btn {
+    font-weight: bold;
+    background-color: #1c2028;
+    border: 1px solid #2e3544;
+    color: #e0e2e8;
+}
+
+.hal-ptt-btn:hover {
+    background-color: #252b36;
+}
+
+.hal-ptt-active {
+    background-color: #c01c28;
+    border-color: #e01b24;
+    color: #ffffff;
+}
+
+/* Dialogue Cards */
+.hal-dialogue-card {
+    background-color: #13151a;
+    border: 1px solid #222630;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.hal-dialogue-user {
+    border-left: 3px solid #3584e4;
+}
+
+.hal-dialogue-assistant {
+    border-left: 3px solid #c01c28;
+}
+
+/* Mind View Structured Cards */
+.hal-mind-card {
+    background-color: #13151a;
+    border: 1px solid #222630;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.hal-mind-st {
+    border-left: 3px solid #9141ac;
+}
+
+.hal-mind-search {
+    border-left: 3px solid #3584e4;
+}
+
+.hal-mind-findings {
+    border-left: 3px solid #2ec27e;
+}
+
+.hal-mind-context {
+    border-left: 3px solid #62a0ea;
+}
+
+.hal-mind-reflect {
+    border-left: 3px solid #f6d32d;
+}
+
+/* Dream Cards */
+.hal-dream-card {
+    background-color: #13151a;
+    border: 1px solid #242936;
+    border-left: 3px solid #63459c;
+    border-radius: 8px;
+    padding: 10px 12px;
+}

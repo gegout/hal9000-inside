@@ -23,7 +23,7 @@ from hal9000_inside.llm.client import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:8089/v1"
+DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:8366/v1"
 DEFAULT_LOCAL_MODEL = "smollm3-3b"
 
 

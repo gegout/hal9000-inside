@@ -1,0 +1,50 @@
+[
+  {
+    "source": "wikipedia",
+    "query": "memory consolidation",
+    "search_status": "ok",
+    "count": 2,
+    "fetch_status": "ok",
+    "fetched": 1,
+    "title": "Memory consolidation",
+    "url": "https://en.wikipedia.org/wiki/Memory_consolidation",
+    "characters": 13804,
+    "elapsed_seconds": 4.02
+  },
+  {
+    "source": "stackexchange",
+    "query": "python asyncio",
+    "search_status": "ok",
+    "count": 2,
+    "fetch_status": "ok",
+    "fetched": 1,
+    "title": "multiprocessing vs multithreading vs asyncio",
+    "url": "https://stackoverflow.com/questions/27435284/multiprocessing-vs-multithreading-vs-asyncio",
+    "characters": 394,
+    "elapsed_seconds": 4.11
+  },
+  {
+    "source": "arxiv",
+    "query": "transformer",
+    "search_status": "ok",
+    "count": 2,
+    "fetch_status": "ok",
+    "fetched": 1,
+    "title": "PyramidTNT: Improved Transformer-in-Transformer Baselines with Pyramid Architecture",
+    "url": "https://arxiv.org/abs/2201.00978v1",
+    "characters": 781,
+    "elapsed_seconds": 6.65
+  },
+  {
+    "source": "wikidata",
+    "query": "Ubuntu",
+    "search_status": "ok",
+    "count": 2,
+    "fetch_status": "ok",
+    "fetched": 1,
+    "title": "Ubuntu",
+    "url": "https://www.wikidata.org/wiki/Q381",
+    "characters": 16000,
+    "elapsed_seconds": 6.72
+  }
+]

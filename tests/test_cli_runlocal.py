@@ -95,7 +95,7 @@ def test_cli_runlocal_subcommand_invocation(tmp_path):
         "hal9000-inside",
         "runlocal",
         "--endpoint",
-        "http://127.0.0.1:8089/v1",
+        "http://127.0.0.1:8366/v1",
         "--model",
         "smollm3-3b",
         "--system-prompt",
@@ -110,7 +110,7 @@ def test_cli_runlocal_subcommand_invocation(tmp_path):
         assert exc_info.value.code == 0
 
     assert captured_kwargs["local_only"] is True
-    assert captured_kwargs["endpoint_override"] == "http://127.0.0.1:8089/v1"
+    assert captured_kwargs["endpoint_override"] == "http://127.0.0.1:8366/v1"
     assert captured_kwargs["model_override"] == "smollm3-3b"
     assert captured_kwargs["system_prompt_path"] == str(md_file)
 
@@ -163,7 +163,7 @@ def test_runlocal_low_latency_no_tools_or_post_turn_digest():
 
     assistant = Hal9000Assistant(
         local_only=True,
-        endpoint_override="http://127.0.0.1:8089/v1",
+        endpoint_override="http://127.0.0.1:8366/v1",
         model_override="smollm3-3b",
         memory=mock_mem,
         tts=mock_tts,
@@ -275,7 +275,7 @@ def test_historical_fault_apologies_filtered_from_recent_turns():
 
     assistant = Hal9000Assistant(
         local_only=True,
-        endpoint_override="http://127.0.0.1:8089/v1",
+        endpoint_override="http://127.0.0.1:8366/v1",
         model_override="smollm3-3b",
         memory=mock_mem,
         tts=mock_tts,

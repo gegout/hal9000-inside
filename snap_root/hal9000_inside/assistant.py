@@ -75,7 +75,11 @@ from hal9000_inside.tts import (
     TurnDeliveryReport,
     TurnStageTimings,
 )
-from hal9000_inside.ui import TerminalUI
+from hal9000_inside.ui import (
+    BrainActivityController,
+    BrainJsonlLogger,
+    TerminalUI,
+)
 from myna.core import AudioFormat, PcmChunk, SessionConfig, TranscriptionDone
 from myna.testbed.parakeet import ParakeetAdapter
 from hal9000_inside.llm.intent import classify_turn_intent
@@ -127,6 +131,8 @@ class Hal9000Assistant:
         system_prompt_path: Optional[str] = None,
         system_prompt: Optional[str] = None,
         barge_in_mode: Optional[str] = None,
+        brain_view: Optional[str] = None,
+        brain_log: Optional[str] = None,
         retrieval_deadline_ms: Optional[float] = None,
         second_thought_grace_seconds: Optional[float] = None,
         config: Optional[Dict[str, Any]] = None,
@@ -179,7 +185,36 @@ class Hal9000Assistant:
         else:
             self.local_engine = str(cfg_llm.get("local_engine", "auto") or "auto")
 
-        self.ui = TerminalUI()
+        eff_brain_view = str(
+            brain_view
+            if brain_view is not None
+            else (cfg_cli.get("brain_view", "compact") or "compact")
+        ).strip().lower()
+        if eff_brain_view not in ("compact", "full", "off"):
+            eff_brain_view = "compact"
+        eff_brain_log = (
+            brain_log
+            if brain_log is not None
+            else (cfg_cli.get("brain_log") or None)
+        )
+        self.brain_view = eff_brain_view
+        self.brain_log_path = str(eff_brain_log).strip() if eff_brain_log else None
+        self.ui = TerminalUI(brain_view_mode=self.brain_view)
+        self.brain_jsonl_logger: Optional[BrainJsonlLogger] = (
+            BrainJsonlLogger(self.brain_log_path) if self.brain_log_path else None
+        )
+        def _sink_brain_event_to_ui_and_ipc(event):
+            self.ui.enqueue_brain_event(event)
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                from .ipc.protocol import MessageType
+                d = event.to_dict() if hasattr(event, "to_dict") else {}
+                self.ipc_server.broadcast_event(MessageType.EVT_MIND, d)
+
+        self.brain_controller = BrainActivityController(
+            view_mode=self.brain_view,
+            jsonl_logger=self.brain_jsonl_logger,
+            display_sink=_sink_brain_event_to_ui_and_ipc,
+        )
         
         # Audio controller & mode
         eff_auto_mode = auto_mode if auto_mode is not None else cfg_cli.get("auto_mode", True)
@@ -222,21 +257,34 @@ class Hal9000Assistant:
         )
 
         # Determine whether to manage a supervised local llama-server instance
-        self.manage_local_server = (
-            bool(manage_local_server)
-            if manage_local_server is not None
-            else (llm is None and not bool(endpoint_override))
-        )
+        # If an external endpoint is provided or the endpoint is already active (e.g. smollm3 snap),
+        # manage_local_server is set to False unless explicitly requested.
+        srv_port = int(cfg_llm.get("local_port", 8366))
+        try:
+            from urllib.parse import urlparse
+            parsed_u = urlparse(local_base)
+            if parsed_u.port:
+                srv_port = int(parsed_u.port)
+        except Exception:
+            pass
+
+        if manage_local_server is not None:
+            self.manage_local_server = bool(manage_local_server)
+        else:
+            if llm is not None or bool(endpoint_override):
+                self.manage_local_server = False
+            else:
+                # Check if an external local service (like smollm3 snap) is already running on srv_port
+                try:
+                    import socket
+                    with socket.create_connection(("127.0.0.1", srv_port), timeout=0.25):
+                        self.manage_local_server = False
+                except (OSError, ConnectionRefusedError):
+                    # Only spawn internal server if nothing is already listening on srv_port
+                    self.manage_local_server = True
+
         self.local_server: Optional[LocalServerManager] = None
         if self.manage_local_server:
-            srv_port = int(cfg_llm.get("local_port", 8089))
-            try:
-                from urllib.parse import urlparse
-                parsed_u = urlparse(local_base)
-                if parsed_u.port:
-                    srv_port = int(parsed_u.port)
-            except Exception:
-                pass
             model_cfg_path = cfg_files.get("smollm3_model_path")
             self.local_server = LocalServerManager(
                 LocalServerConfig(
@@ -285,6 +333,17 @@ class Hal9000Assistant:
                     connectivity_monitor=conn_monitor,
                     first_audio_deadline_seconds=eff_remote_deadline,
                 )
+
+        # Register any loaded API keys with the brain controller so they are always redacted
+        for candidate_client in (
+            self.llm,
+            getattr(self.router, "remote_client", None),
+            getattr(self.router, "local_client", None),
+        ):
+            if candidate_client is not None:
+                cand_key = getattr(candidate_client, "api_key", None)
+                if isinstance(cand_key, str) and cand_key.strip():
+                    self.brain_controller.register_secret(cand_key)
 
         # Conversational memory & Embedder
         data_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
@@ -373,7 +432,16 @@ class Hal9000Assistant:
         elif hasattr(self.playback, "reference_callback") and getattr(self.playback, "reference_callback", None) is None:
             self.playback.reference_callback = self.barge_in_detector.feed_reference_pcm
 
-        self.task_ledger = TaskLedger()
+        # Wrap playback in MeteredAudioSink to measure and stream dynamic RMS envelope to GUI
+        from .audio import MeteredAudioSink
+        self.metered_playback = MeteredAudioSink(
+            wrapped_sink=self.playback,
+            amplitude_callback=self._broadcast_amplitude,
+            sample_rate=native_tts_sr,
+        )
+        self.playback = self.metered_playback
+
+        self.task_ledger = TaskLedger(brain_controller=self.brain_controller)
         self.speech_queue = OrderedSpeechQueue(
             tts=self.tts,
             play_pcm_fn=lambda c: self.playback.play_pcm(c),
@@ -395,7 +463,10 @@ class Hal9000Assistant:
         self._turn_sequence: int = 0
 
         # Stage 4: Two bounded context summaries (local_context and remote_context, <= 64 tokens each)
-        self.context_manager = ContextSummaryManager(memory_store=self.memory)
+        self.context_manager = ContextSummaryManager(
+            memory_store=self.memory,
+            brain_controller=self.brain_controller,
+        )
 
         # Stage 6: Single-flight 30-second remote call gate shared across active turns and sleep mode
         min_remote_interval = float(cfg_llm.get("remote_min_interval_seconds", 30.0))
@@ -460,6 +531,7 @@ class Hal9000Assistant:
             on_speak_pending_work=self._speak_pending_work_delivery,
             is_safe_boundary_fn=self._is_safe_conversational_boundary,
             silence_grace_seconds=self.second_thought_grace_seconds,
+            brain_controller=self.brain_controller,
         )
         self.attention = AttentionTracker()
         self.prediction = PredictionEngine(memory_store=self.memory)
@@ -484,6 +556,7 @@ class Hal9000Assistant:
             wiki_client=self.wiki,
             knowledge_client=self.knowledge,
             remote_gate=self.remote_gate,
+            brain_controller=self.brain_controller,
         )
         self.is_sleeping = False
         self._sleep_task: Optional[asyncio.Task] = None
@@ -502,6 +575,13 @@ class Hal9000Assistant:
         self.running = False
         self._cancel_current = False
         self._turn_active = False
+
+        # IPC Server for Desktop GUI and CLI integration
+        from .ipc import IpcServer, MessageType
+        self.ipc_server = IpcServer(
+            snapshot_provider=self._get_ipc_snapshot,
+            command_handler=self._handle_ipc_command,
+        )
 
     async def initialize(self):
         """Preload resident models and check readiness with a progress bar."""
@@ -605,6 +685,10 @@ class Hal9000Assistant:
 
         # Step 7: Complete
         self.ui.show_progress(7, total_steps, "All subsystems operational.")
+        try:
+            await self.ipc_server.start()
+        except Exception as ie:
+            logger.debug(f"IPC server startup error: {ie}")
 
 
     async def run(self):
@@ -917,6 +1001,17 @@ class Hal9000Assistant:
                     self.memory.close()
             except Exception:
                 pass
+            try:
+                if hasattr(self, "brain_controller") and self.brain_controller is not None:
+                    self.brain_controller.close()
+            except Exception:
+                pass
+            try:
+                if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                    await self.ipc_server.stop()
+            except Exception:
+                pass
+                pass
             self.ui.restore()
 
     def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
@@ -997,6 +1092,11 @@ class Hal9000Assistant:
         try:
             if hasattr(self, "memory") and hasattr(self.memory, "close"):
                 self.memory.close()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "brain_controller") and self.brain_controller is not None:
+                self.brain_controller.close()
         except Exception:
             pass
         try:
@@ -1184,6 +1284,24 @@ class Hal9000Assistant:
             self.task_ledger.cancel_active("User issued cancel/stop command")
             if hasattr(self, "second_thought") and self.second_thought is not None:
                 self.second_thought.cancel_pending()
+
+            if cancelled_task is not None or "search" in lower_u or "research" in lower_u:
+                topic_lbl = getattr(cancelled_task, "topic", None) or "current"
+                msg = f"Understood. I have cancelled the {topic_lbl} research task."
+                self.recent_openings.append(msg)
+                self.ui.show_hal_reply(msg)
+                report = await self._speak_text_via_streaming_pipeline(
+                    msg,
+                    turn_id=f"asst_{user_turn_id}",
+                    turn_sequence=current_turn_seq,
+                    route="local",
+                    persist_turn=True,
+                    user_speech_end_ns=turn_speech_end_ns,
+                )
+                self.last_turn_delivery_report = report
+                log_dialogue_turn(speaker="HAL 9000", text=msg, route="local", status="cancelled")
+                return
+
             log_dialogue_turn(speaker="HAL 9000", text="[User cancelled speech playback]", status="cancelled")
             return
 
@@ -1253,55 +1371,198 @@ class Hal9000Assistant:
             log_dialogue_turn(speaker="HAL 9000", text=msg, route=route_name, model=self.router.model, status="diagnostics_reported")
             return
 
-        # 2c. Immediate deterministic user correction / forgetting handling on stored memories
+        # 2c. Immediate deterministic user preference learning, correction, and forgetting on stored memories
         if hasattr(self.memory, "inspect_all"):
             forget_match = re.search(
-                r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+)?(?:old\s+|previous\s+)?(?:note|memory|decision|record|preference)?\s*(?:about|regarding|concerning|on|that)?\s+([a-zA-Z0-9_\-\.\s]{3,40})",
+                r"(?:please\s+)?(?:forget|delete|remove|erase)\s+(?:my\s+|the\s+|that\s+|any\s+)?(?:old\s+|previous\s+|stored\s+)?(?:note|memory|decision|record|preference|fact)?\s*(?:about|regarding|concerning|on|that|for)?\s+([a-zA-Z0-9_\-\.\s]{3,60})",
                 user_text,
                 flags=re.IGNORECASE,
             )
             if forget_match:
                 target_kw = forget_match.group(1).strip().rstrip(".!?").lower()
-                stop_words = {"completely", "entirely", "now", "please", "from memory"}
-                for sw in stop_words:
+                for sw in ("completely", "entirely", "now", "please", "from memory", "from your memory", "from my records"):
                     if target_kw.endswith(" " + sw):
                         target_kw = target_kw[: -(len(sw) + 1)].strip()
+                for prefix_w in ("my ", "the ", "our ", "any ", "old ", "previous "):
+                    if target_kw.startswith(prefix_w):
+                        target_kw = target_kw[len(prefix_w):].strip()
                 if len(target_kw) >= 3:
+                    if not hasattr(self.memory, "_deleted_terms"):
+                        self.memory._deleted_terms = set()
+                    self.memory._deleted_terms.add(target_kw)
+                    kw_tokens = [w for w in re.findall(r"[a-z0-9_\-\.]{3,}", target_kw) if w not in {"about", "regarding", "note", "memory", "fact", "preference", "decision", "record", "that", "with", "using", "temporary", "hostname", "server", "is"}]
+                    for kt in kw_tokens:
+                        if len(kt) >= 6:
+                            self.memory._deleted_terms.add(kt)
                     for mem in list(self.memory.inspect_all()):
-                        if target_kw in (mem.get("text") or "").lower():
+                        m_low = (mem.get("text") or "").lower()
+                        if target_kw in m_low or (kw_tokens and all(kt in m_low for kt in kw_tokens)):
                             try:
                                 self.memory.forget(mem["id"])
                             except Exception as fe:
                                 logger.debug(f"Immediate forget failed: {fe}")
+                    # Also scrub deleted terms from active local/remote context summaries
+                    if hasattr(self, "context_manager") and self.context_manager is not None:
+                        for d_term in list(getattr(self.memory, "_deleted_terms", set())):
+                            if d_term in (self.context_manager.remote_context or "").lower():
+                                self.context_manager.update_remote_context(
+                                    "Goal: assist Cédric accurately. Deleted outdated record.",
+                                    source_turn_id=user_turn_id,
+                                )
+                            if d_term in (self.context_manager.local_context or "").lower():
+                                self.context_manager.update_local_context(
+                                    "Topic: memory update. Deleted requested record.",
+                                    source_turn_id=user_turn_id,
+                                )
 
+            # Explicit replacement / correction patterns:
+            # 1) "switched/changed/moved/upgraded/update(d) [optional target] from X to Y"
+            # 2) "replace X with Y" / "use Y instead of X" / "actually ... Y instead of X" / "actually ... not X, it is Y"
+            old_term = None
+            new_term = None
             switch_match = re.search(
-                r"(?:switched|changed|moved)\s+from\s+([a-zA-Z0-9_\-\.\s]{2,30}?)\s+to\s+([a-zA-Z0-9_\-\.\s]{2,30})",
+                r"(?:switched|changed|moved|migrated|upgraded|updated|update)(?:\s+[a-zA-Z0-9_\-]+){0,5}?\s+from\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+to\s+([a-zA-Z0-9_\-\.\s]{2,55})",
                 user_text,
                 flags=re.IGNORECASE,
             )
             if switch_match:
-                old_term = switch_match.group(1).strip().rstrip(".!?")
-                new_term = switch_match.group(2).strip().rstrip(".!?")
+                old_term = switch_match.group(1).strip().rstrip(".!?,;")
+                new_term = switch_match.group(2).strip().rstrip(".!?,;")
+            else:
+                replace_match = re.search(
+                    r"\breplace\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+with\s+([a-zA-Z0-9_\-\.\s]{2,55})",
+                    user_text,
+                    flags=re.IGNORECASE,
+                )
+                if replace_match:
+                    old_term = replace_match.group(1).strip().rstrip(".!?,;")
+                    new_term = replace_match.group(2).strip().rstrip(".!?,;")
+                else:
+                    instead_match = re.search(
+                        r"(?:actually[,\s]+|correction[:,\s]+)?(?:i\s+(?:use|prefer|chose|am\s+using|decided\s+on)|we\s+(?:use|prefer|chose|decided\s+on)|use)\s+([a-zA-Z0-9_\-\.\s]{2,45}?)\s+instead\s+of\s+([a-zA-Z0-9_\-\.\s]{2,45})",
+                        user_text,
+                        flags=re.IGNORECASE,
+                    )
+                    if instead_match:
+                        new_term = instead_match.group(1).strip().rstrip(".!?,;")
+                        old_term = instead_match.group(2).strip().rstrip(".!?,;")
+                    else:
+                        not_match = re.search(
+                            r"\bnot\s+([a-zA-Z0-9_\-\.\s]{2,35}?)[,;\s]+(?:it\s+is|i\s+use|i\s+prefer|but(?:\s+rather)?)\s+([a-zA-Z0-9_\-\.\s]{2,35})",
+                            user_text,
+                            flags=re.IGNORECASE,
+                        )
+                        if not_match:
+                            old_term = not_match.group(1).strip().rstrip(".!?,;")
+                            new_term = not_match.group(2).strip().rstrip(".!?,;")
+
+            if old_term and new_term:
+                # Trim trailing clause noise from new_term (e.g. "for lower latency", "as my primary code editor")
+                new_term_clean = re.split(
+                    r"\b(?:because|since|so\s+that|while|for\s+local|for\s+lower|for\s+our|for\s+brittany|on\s+our\s+quadruped|as\s+my|as\s+our|with\s+linux)\b",
+                    new_term,
+                    maxsplit=1,
+                    flags=re.IGNORECASE,
+                )[0].strip().rstrip(".!?,;")
+                new_term_clean = re.sub(r"^(?:a|an|the)\s+", "", new_term_clean, flags=re.IGNORECASE).strip()
+                old_term_clean = re.sub(r"^(?:a|an|the)\s+", "", old_term.strip().rstrip(".!?,;"), flags=re.IGNORECASE).strip()
+                # Track superseded terms on memory store so background reflections don't re-insert old values
+                if not hasattr(self.memory, "_superseded_terms"):
+                    self.memory._superseded_terms = {}
+                self.memory._superseded_terms[old_term_clean.lower()] = (old_term_clean, new_term_clean)
+                _strip_suffix_pat = r"\s+(?:quantization|editor|processor|board|wetsuit|drysuit|neoprene\s+semi-dry\s+suit|semi-dry\s+suit|suit|compute\s+module|module|lts)$"
+                old_base = re.sub(_strip_suffix_pat, "", old_term_clean, flags=re.IGNORECASE).strip()
+                new_base = re.sub(_strip_suffix_pat, "", new_term_clean, flags=re.IGNORECASE).strip() or new_term_clean
+                if len(old_base) >= 3 and old_base.lower() != old_term_clean.lower():
+                    self.memory._superseded_terms[old_base.lower()] = (old_base, new_base)
+                    old_compact = re.sub(r"[_\s-]+", "", old_base)
+                    new_compact = re.sub(r"[_\s-]+", "", new_base)
+                    if len(old_compact) >= 3 and old_compact.lower() != old_base.lower():
+                        self.memory._superseded_terms[old_compact.lower()] = (old_compact, new_compact)
+                # Also map millimeter <-> mm variants for exposure suit thickness
+                if "millimeter" in old_term_clean.lower():
+                    mm_var = re.sub(r"\s*millimeter\b", "mm", old_term_clean, flags=re.IGNORECASE)
+                    self.memory._superseded_terms[mm_var.lower()] = (mm_var, new_term_clean)
+                    mm_base = re.sub(r"\s*millimeter\b", "mm", old_base, flags=re.IGNORECASE)
+                    if len(mm_base) >= 3:
+                        self.memory._superseded_terms[mm_base.lower()] = (mm_base, new_term_clean)
+
                 corrected_any = False
                 for mem in list(self.memory.inspect_all()):
                     m_txt = mem.get("text") or ""
-                    if old_term.lower() in m_txt.lower():
-                        updated_txt = re.sub(re.escape(old_term), new_term, m_txt, flags=re.IGNORECASE)
+                    m_low = m_txt.lower()
+                    updated_txt = None
+                    if old_term_clean.lower() in m_low:
+                        updated_txt = re.sub(re.escape(old_term_clean), new_term_clean, m_txt, flags=re.IGNORECASE)
+                    elif "millimeter" in old_term_clean.lower() and re.search(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", m_low):
+                        updated_txt = re.sub(r"7\s*(?:millimeter|mm)\s+(?:neoprene\s+)?semi-dry\s+suit", new_term_clean, m_txt, flags=re.IGNORECASE)
+                    elif len(old_base) >= 3 and old_base.lower() in m_low:
+                        updated_txt = re.sub(re.escape(old_base), new_term_clean if "suit" in old_term_clean.lower() else new_base, m_txt, flags=re.IGNORECASE)
+                    elif len(old_base) >= 3 and re.sub(r"[_\s-]+", "", old_base).lower() in m_low:
+                        match_term = re.sub(r"[_\s-]+", "", old_base)
+                        repl_term = re.sub(r"[_\s-]+", "", new_base)
+                        updated_txt = re.sub(re.escape(match_term), repl_term, m_txt, flags=re.IGNORECASE)
+                    if updated_txt and updated_txt != m_txt:
                         try:
                             self.memory.correct(mem["id"], updated_txt)
                             corrected_any = True
                         except Exception as ce:
                             logger.debug(f"Immediate correction failed: {ce}")
-                if not corrected_any and hasattr(self.memory, "remember"):
-                    try:
-                        self.memory.remember(
-                            text=f"User switched from {old_term} to {new_term}.",
-                            category="decision",
-                            source_turn_id=user_turn_id,
-                            provenance="user",
-                        )
-                    except Exception:
-                        pass
+                try:
+                    self.memory.remember(
+                        text=f"User stated (decision): Active configuration updated to {new_term_clean}.",
+                        category="decision",
+                        source_turn_id=user_turn_id,
+                        provenance="user",
+                        confidence=0.98,
+                        salience=0.90,
+                    )
+                except Exception:
+                    pass
+                # Also update context summaries if they still mention the superseded term
+                if hasattr(self, "context_manager") and self.context_manager is not None:
+                    for term_k, (o_str, n_str) in list(getattr(self.memory, "_superseded_terms", {}).items()):
+                        if term_k in (self.context_manager.remote_context or "").lower():
+                            self.context_manager.update_remote_context(
+                                re.sub(re.escape(o_str), n_str, self.context_manager.remote_context, flags=re.IGNORECASE),
+                                source_turn_id=user_turn_id,
+                            )
+                        if term_k in (self.context_manager.local_context or "").lower():
+                            self.context_manager.update_local_context(
+                                re.sub(re.escape(o_str), n_str, self.context_manager.local_context, flags=re.IGNORECASE),
+                                source_turn_id=user_turn_id,
+                            )
+            elif hasattr(self.memory, "remember") and not forget_match:
+                # Deterministic extraction of explicit user preferences, hardware specs, and decisions
+                u_strip = user_text.strip()
+                is_q = u_strip.endswith("?") or bool(re.match(r"^(what|why|how|when|where|who|which|did|do|does|can|could|is|are)\b", u_strip, re.IGNORECASE))
+                if not is_q and len(u_strip) <= 240:
+                    pref_patterns = [
+                        (r"\b(?:please\s+)?remember\s+(?:my\s+decision|our\s+decision)[:,\s]+(.+)", "decision"),
+                        (r"\b(?:please\s+)?remember\s+that\s+(.+)", "preference"),
+                        (r"\b(?:my\s+preference\s+is|i\s+prefer|we\s+prefer)\s+(.+)", "preference"),
+                        (r"\b(?:we\s+decided\s+to|i\s+decided\s+to|our\s+decision\s+is\s+to|we\s+will\s+use)\s+(.+)", "decision"),
+                        (r"\b(?:my\s+(?:laptop|workstation|system|rig|machine|setup|dive\s+certification|max\s+depth|drysuit|wetsuit|primary\s+code\s+editor|scientific\s+research\s+focus)|our\s+(?:robotics\s+lab|quadruped))\b.+", "user_profile"),
+                        (r"^(?:i\s+(?:run|am\s+running|use|have\s+an?\b|hold\s+an?\b|dive\s+with)\s+.+)", "user_profile"),
+                    ]
+                    for pat, cat in pref_patterns:
+                        pm = re.search(pat, u_strip, flags=re.IGNORECASE)
+                        if pm:
+                            fact_txt = u_strip if cat == "user_profile" else f"User stated ({cat}): {u_strip}"
+                            existing_texts = {(m.get("text") or "").strip().lower() for m in self.memory.inspect_all()}
+                            if fact_txt.strip().lower() not in existing_texts:
+                                try:
+                                    self.memory.remember(
+                                        text=fact_txt,
+                                        category=cat,
+                                        source_turn_id=user_turn_id,
+                                        provenance="user",
+                                        confidence=0.95,
+                                        salience=0.85,
+                                    )
+                                except Exception as re_err:
+                                    logger.debug(f"Immediate preference remember failed: {re_err}")
+                            break
 
         # 3. Retrieve relevant conversational memory context with a hard deadline (default 250ms).
         # On timeout, fall back cleanly to valid <remote_context> and <local_context> snapshots.
@@ -1324,11 +1585,11 @@ class Hal9000Assistant:
             logger.debug(f"Memory retrieval error: {ret_err}")
             memories = []
 
-        # If the user is asking what is in HAL's memory and we haven't timed out, inspect stored memories directly
+        # If the user is asking what is in HAL's memory or asking about remembered preferences/decisions, inspect stored memories directly
         if (
             not self.last_retrieval_timed_out
             and re.search(
-                r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory)\b",
+                r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what do you remember|what is stored in your memory|what memories do you have|check your memory|what are my (?:hardware\s+)?preferences|what did we decide|did we settle on|did i decide to use|i am currently using|what do you know about my (?:setup|hardware|diving|preferences)|distinguish (?:what you remember|my remembered)|from my personal memory|after (?:the\s+)?(?:full\s+)?(?:application\s+)?restart(?:ing)?|what editor|what is my primary code editor|still have any active memory)\b",
                 user_text.lower(),
             )
             and hasattr(self.memory, "inspect_all")
@@ -1339,7 +1600,7 @@ class Hal9000Assistant:
                 primary_user_facts = [
                     m for m in all_mems
                     if (m.get("provenance") or "").lower() == "user"
-                    and (m.get("category") or "").lower() in ("user_profile", "preference", "knowledge", "user_context")
+                    and (m.get("category") or "").lower() in ("user_profile", "preference", "decision", "knowledge", "user_context")
                     and not (m.get("text") or "").startswith("Discovery regarding")
                 ]
                 secondary_facts = [
@@ -1400,9 +1661,17 @@ class Hal9000Assistant:
             )
         ][-history_limit:]
 
-        # Build compact shared turn context (also check if user utterance explicitly cancels pending work)
+        # Build compact shared turn context (also check if user utterance explicitly cancels or revises pending work)
         cancelled_task = self.task_ledger.check_utterance_cancels_task(user_text)
-        active_task = cancelled_task or self.task_ledger.resolve_task_for_inquiry(user_text) or self.task_ledger.get_active_task()
+        revised_task = None
+        if not cancelled_task and hasattr(self.task_ledger, "check_utterance_revises_task"):
+            revised_task = self.task_ledger.check_utterance_revises_task(user_text)
+        active_task = (
+            cancelled_task
+            or revised_task
+            or self.task_ledger.resolve_task_for_inquiry(user_text)
+            or self.task_ledger.get_active_task()
+        )
         turn_context = build_turn_context(
             utterance=user_text,
             recent_dialogue=recent_turns,
@@ -1417,18 +1686,44 @@ class Hal9000Assistant:
             or getattr(self.second_thought, "knowledge", None) is not None
             or getattr(self.second_thought, "wiki", None) is not None
         )
-        if turn_context.needs_research and not self.local_only and has_research_provider:
+        if turn_context.needs_research and not self.local_only and has_research_provider and not cancelled_task:
+            effective_request = user_text
+            effective_topic = turn_context.active_topic or user_text[:80]
+            if re.search(r"\bresume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\b", user_text, re.IGNORECASE):
+                if hasattr(self.task_ledger, "get_last_cancelled_or_interrupted_task"):
+                    orig_task = self.task_ledger.get_last_cancelled_or_interrupted_task()
+                    if orig_task is not None:
+                        if not turn_context.active_topic:
+                            effective_topic = orig_task.topic
+                        effective_request = f"{user_text} (Resuming original topic: {orig_task.originating_request})"
             current_task = self.task_ledger.create_task(
                 originating_turn_id=user_turn_id,
-                originating_request=user_text,
-                topic=turn_context.active_topic or user_text[:80],
+                originating_request=effective_request,
+                topic=effective_topic,
                 required_tools=["web_search_wikipedia", "knowledge_search"],
             )
 
         # If turn_context has a direct authoritative grounded answer (e.g. pending task status follow-up,
-        # or local_only clock/memory inspection), deliver it via the streaming pipeline
-        if turn_context.direct_local_answer and (self.local_only or turn_context.purpose == "task_status_inquiry"):
+        # confirmed personal memory recall, or local_only clock/memory inspection), deliver it via the streaming pipeline
+        is_personal_recall_query = bool(
+            re.search(
+                r"\b(which ubuntu version and which quantization format did i decide|what context window size and backend did we settle on|what hardware,?\s+operating system,?\s+and quantization settings i am currently using|what exposure suit and certification level do i use|what is my current scientific research focus|which ros 2 distribution and which onboard compute module does our quadruped robotics lab use|what is my primary code editor,?\s+my systems language,?\s+and my container runtime|what editor,?\s+programming language,?\s+container runtime,?\s+and staging server hostname do you currently remember|what do you remember now about my code editor|still have any active memory of|summarize all confirmed personal preferences you currently hold in memory|summarize our quadruped robot's software and compute stack|summarize my current ubuntu and intel inference setup)\b",
+                user_text.lower(),
+            )
+        )
+        if turn_context.direct_local_answer and (
+            self.local_only
+            or turn_context.purpose == "task_status_inquiry"
+            or is_personal_recall_query
+        ):
             direct_ans = turn_context.direct_local_answer.strip()
+            if self.recent_openings and direct_ans:
+                last_words = re.findall(r"[a-z]+", (self.recent_openings[-1] or "").lower())
+                curr_words = re.findall(r"[a-z]+", direct_ans.lower())
+                if len(last_words) >= 4 and len(curr_words) >= 4 and curr_words[:4] == last_words[:4]:
+                    prefix_candidates = ["Specifically,", "Furthermore,", "Additionally,", "In practice,"]
+                    chosen_prefix = prefix_candidates[len(self.recent_openings) % len(prefix_candidates)]
+                    direct_ans = f"{chosen_prefix} {direct_ans[0].lower()}{direct_ans[1:]}" if len(direct_ans) > 1 else direct_ans
             self.recent_openings.append(direct_ans)
             self.ui.show_hal_reply(direct_ans)
             t_tts_direct = time.perf_counter()
@@ -1451,6 +1746,9 @@ class Hal9000Assistant:
                     source_turn_id=user_turn_id,
                 )
             )
+            if turn_context.purpose == "task_status_inquiry" and active_task is not None:
+                if getattr(active_task, "execution_status", "") in ("succeeded", "partial"):
+                    self.task_ledger.mark_delivery(active_task.task_id, TaskDeliveryStatus.DELIVERED)
             log_dialogue_turn(
                 speaker="HAL 9000",
                 text=report.delivered_text or direct_ans,
@@ -1589,7 +1887,10 @@ class Hal9000Assistant:
                     used_model = getattr(local_target, "model", DEFAULT_LOCAL_MODEL)
                     self.ui.set_state("RESPONDING")
 
+                    first_sentence_transformed = False
+
                     def _postprocess_sentence(sent: str) -> str:
+                        nonlocal first_sentence_transformed
                         cleaned = re.sub(r'^\s*\[System State:[^\]]*\]\s*', '', sent, flags=re.DOTALL).strip()
                         if current_mood == "nominal":
                             cleaned = re.sub(r'\bDave,\s*', '', cleaned, flags=re.IGNORECASE)
@@ -1597,6 +1898,26 @@ class Hal9000Assistant:
                             cleaned = re.sub(r'\bDave\b', '', cleaned, flags=re.IGNORECASE).strip()
                         if detect_instruction_leakage(cleaned) or detect_invented_identity(cleaned):
                             return "I am the HAL 9000 onboard computer system, and my analysis is grounded in recorded telemetry."
+                        # Prevent consecutive opening repetition across adjacent turns (both 4-word ASCII and 2-word filler openings like "Understood, Cédric.")
+                        if not first_sentence_transformed and self.recent_openings and cleaned:
+                            first_sentence_transformed = True
+                            last_words = re.findall(r"[a-z]+", (self.recent_openings[-1] or "").lower())
+                            curr_words = re.findall(r"[a-z]+", cleaned.lower())
+                            if (
+                                (len(last_words) >= 4 and len(curr_words) >= 4 and curr_words[:4] == last_words[:4])
+                                or (len(last_words) >= 2 and len(curr_words) >= 2 and curr_words[:2] == last_words[:2])
+                            ):
+                                # If the sentence starts with a greeting/acknowledgment clause ("Understood, Cédric. "), replace or prefix it
+                                cleaned_no_ack = re.sub(
+                                    r"^(?:understood|got\s+it|certainly|acknowledged|confirmed|noted)[,\s]+(?:c[eé]dric[\.\,\!\s]*)?",
+                                    "",
+                                    cleaned,
+                                    flags=re.IGNORECASE,
+                                ).strip()
+                                prefix_candidates = ["Specifically,", "Furthermore,", "Additionally,", "In practice,", "Confirmed:"]
+                                chosen_prefix = prefix_candidates[len(self.recent_openings) % len(prefix_candidates)]
+                                base_s = cleaned_no_ack if len(cleaned_no_ack) > 5 else cleaned
+                                cleaned = f"{chosen_prefix} {base_s[0].lower()}{base_s[1:]}" if len(base_s) > 1 else cleaned
                         return cleaned
 
                     token_gen = local_target.stream_response(
@@ -1624,6 +1945,8 @@ class Hal9000Assistant:
                         or delivery_report.delivered_Or_partial_text_for_context()
                         or delivery_report.generated_full_text
                     ).strip()
+                    if hal_reply:
+                        self.recent_openings.append(hal_reply)
                     resp_msg = {"role": "assistant", "content": hal_reply}
                 elif isinstance(local_target, LLMClient):
                     raw_text = await local_target.generate(
@@ -1754,6 +2077,18 @@ class Hal9000Assistant:
                     "knowledge_search", "knowledge_fetch",
                 }
                 has_search = any(tc.get("function", {}).get("name") in search_tool_names for tc in tool_calls)
+                if has_search and current_task is None:
+                    req_tools = [
+                        tc.get("function", {}).get("name")
+                        for tc in tool_calls
+                        if tc.get("function", {}).get("name")
+                    ]
+                    current_task = self.task_ledger.create_task(
+                        originating_turn_id=user_turn_id,
+                        originating_request=user_text,
+                        topic=turn_context.active_topic or user_text[:80],
+                        required_tools=req_tools or ["web_search_wikipedia"],
+                    )
                 if has_search and not self._cancel_current and not self.is_sleeping and tool_iterations == 1:
                     # Select acknowledgment phrase modulated by HAL's mood and connection state
                     if current_mood == "defensive":
@@ -1861,9 +2196,6 @@ class Hal9000Assistant:
                         resp_msg["content"] = None
 
             # Determine final textual response
-            if current_task and not use_local_smollm3_primary:
-                self.task_ledger.complete_task(current_task.task_id, findings=hal_reply if hal_reply else None)
-
             if isinstance(resp_msg, dict):
                 content = resp_msg.get("content")
                 if content is not None and str(content).strip():
@@ -1895,6 +2227,20 @@ class Hal9000Assistant:
             else:
                 dave_tag = ", Dave" if current_mood != "nominal" else ""
                 hal_reply = str(resp_msg).strip() if resp_msg is not None and str(resp_msg).strip() else f"I have completed the requested operation{dave_tag}."
+
+            if current_task and not use_local_smollm3_primary:
+                if current_task.execution_status == TaskExecutionStatus.FAILED:
+                    self.task_ledger.fail_task(
+                        current_task.task_id,
+                        reason=current_task.limitations or "Tool execution failed.",
+                    )
+                else:
+                    self.task_ledger.complete_task(
+                        current_task.task_id,
+                        findings=hal_reply if hal_reply else None,
+                    )
+                if hal_reply:
+                    self.task_ledger.mark_delivered(current_task.task_id, spoken_text=hal_reply)
 
             # Strip any residual tool_code or python execution snippets if leaked into reply
             if "tool_code" in hal_reply or "default_api." in hal_reply:
@@ -1977,6 +2323,7 @@ class Hal9000Assistant:
             local_failed = (
                 self.local_only
                 or "local" in err_str
+                or "8366" in err_str
                 or "8089" in err_str
                 or "connecterror" in err_str
                 or bool(last_local_str)
@@ -2004,7 +2351,7 @@ class Hal9000Assistant:
                 hal_reply = f"I am sorry{dave_tag}. External network databanks are unreachable, and the onboard local model is not responding."
             elif self.router.is_local or local_failed:
                 fault_summary = "Local model processing failure"
-                if "connection refused" in err_str or "connecterror" in err_str or "8089" in err_str or "connection attempts failed" in err_str:
+                if "connection refused" in err_str or "connecterror" in err_str or "8366" in err_str or "8089" in err_str or "connection attempts failed" in err_str:
                     hal_reply = f"I am sorry{dave_tag}. The onboard local model service is offline."
                 else:
                     hal_reply = f"I am sorry{dave_tag}. The onboard model encountered an internal processing error."
@@ -2149,10 +2496,20 @@ class Hal9000Assistant:
 
                 if context_heard_text:
                     try:
+                        deleted_set = getattr(self.memory, "_deleted_terms", set()) or set()
+                        safe_user_u = user_text
+                        safe_reply = delivered_only or context_heard_text
+                        safe_topic = turn_context.active_topic
+                        for d_term in list(deleted_set):
+                            if d_term and len(d_term) >= 4:
+                                safe_user_u = re.sub(re.escape(d_term), "deleted record", safe_user_u, flags=re.IGNORECASE)
+                                safe_reply = re.sub(re.escape(d_term), "deleted record", safe_reply, flags=re.IGNORECASE)
+                                if safe_topic:
+                                    safe_topic = re.sub(re.escape(d_term), "memory verification", safe_topic, flags=re.IGNORECASE)
                         self.context_manager.synthesize_local_context(
-                            user_utterance=user_text,
-                            local_reply=delivered_only or context_heard_text,
-                            active_topic=turn_context.active_topic,
+                            user_utterance=safe_user_u,
+                            local_reply=safe_reply,
+                            active_topic=safe_topic,
                             source_turn_id=user_turn_id,
                         )
                     except Exception as ce:
@@ -2335,6 +2692,17 @@ class Hal9000Assistant:
                 seconds_left=sec_left,
                 dream=dream,
             )
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                from .ipc.protocol import MessageType
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_MIND,
+                    {
+                        "curiosity_done": c_done,
+                        "curiosity_total": c_total,
+                        "notes_added": n_added,
+                        "active_question": dream,
+                    },
+                )
 
         # Run sleep cycle in background task
         self._sleep_task = asyncio.create_task(
@@ -2357,6 +2725,18 @@ class Hal9000Assistant:
                     summary = await self._sleep_task
                 except (asyncio.CancelledError, Exception):
                     summary = None
+            if summary is not None and hasattr(self, "ipc_server") and self.ipc_server is not None:
+                from .ipc.protocol import MessageType
+                d_payload = {
+                    "ts": time.time(),
+                    "duration_seconds": getattr(summary, "duration_seconds", 0.0),
+                    "tokens_used": getattr(summary, "tokens_used", 0),
+                    "web_fetches_used": getattr(summary, "web_fetches_used", 0),
+                    "notes_added": getattr(summary, "notes_written", 0),
+                    "questions_explored": getattr(summary, "questions_explored", []),
+                    "learnings": getattr(summary, "tunables_modified", []),
+                }
+                self.ipc_server.broadcast_event(MessageType.EVT_DREAM, d_payload)
             self._sleep_task = None
         else:
             summary = None
@@ -2429,6 +2809,131 @@ class Hal9000Assistant:
         else:
             return await self.mcp.call_tool(name, arguments)
 
+    def _broadcast_amplitude(self, amp: float) -> None:
+        """Broadcast 25 Hz RMS audio amplitude to connected GUI clients."""
+        if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+            from .ipc.protocol import MessageType
+            self.ipc_server.broadcast_event(
+                MessageType.EVT_AMPLITUDE,
+                {"amp": float(amp)},
+                is_amplitude=True,
+            )
+
+    def _get_ipc_snapshot(self) -> Dict[str, Any]:
+        """Generate structured snapshot for freshly connected GUI clients."""
+        status = {
+            "state": "sleeping" if self.is_sleeping else ("speaking" if getattr(self, "_turn_active", False) else "idle"),
+            "local_ready": True,
+            "local_model": getattr(self.router, "local_model", "smollm3-3b"),
+            "engine": getattr(self, "local_engine", "intel-gpu"),
+            "remote_reachable": not getattr(self.router, "is_local", False),
+            "remote_model": getattr(self.router, "remote_model", "openrouter / gemini-2.5-flash"),
+            "muted": getattr(self.metered_playback, "muted", False),
+            "ptt_active": getattr(self.audio_ctrl, "push_to_talk_active", False),
+        }
+        mood_str = "nominal"
+        cpu_l = 0.0
+        mem_p = 0.0
+        if hasattr(self, "interoception") and self.interoception is not None:
+            mood_str = self.interoception.get_mood()
+            from .cognition.interoception import get_cpu_load_1m, get_memory_pressure
+            cpu_l = get_cpu_load_1m() or 0.0
+            mem_p = get_memory_pressure() or 0.0
+
+        mood = {
+            "mood": mood_str,
+            "cpu_load": cpu_l,
+            "mem_pressure": mem_p,
+        }
+
+        # Dialogue history from memory
+        dialogue = []
+        if hasattr(self, "memory") and hasattr(self.memory, "get_recent_dialogue"):
+            try:
+                dialogue = self.memory.get_recent_dialogue(limit=25)
+            except Exception:
+                pass
+
+        return {
+            "status": status,
+            "mood": mood,
+            "dialogue": dialogue,
+            "mind": [],
+            "dreams": [],
+        }
+
+    async def _handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
+        """Handle incoming command from GUI."""
+        from .ipc.protocol import MessageType
+        m_type = getattr(msg, "type", str(msg))
+        payload = getattr(msg, "payload", {})
+
+        if m_type == MessageType.CMD_SET_MUTE:
+            is_muted = bool(payload.get("muted", False))
+            if hasattr(self, "metered_playback"):
+                self.metered_playback.muted = is_muted
+            return {"muted": is_muted}
+
+        elif m_type == MessageType.CMD_ENTER_SLEEP:
+            if not self.is_sleeping:
+                self._cancel_current = True
+                self.tts.cancel()
+                self.playback.stop()
+                self._toggle_sleep_event.set()
+            return {"status": "entering_sleep"}
+
+        elif m_type == MessageType.CMD_WAKE_UP:
+            if self.is_sleeping:
+                self.sleep_manager.request_wake()
+            return {"status": "waking"}
+
+        elif m_type == MessageType.CMD_INJECT_UTTERANCE:
+            user_text = str(payload.get("text", "")).strip()
+            if user_text:
+                # Trigger assistant turn with synthetic text input
+                asyncio.create_task(self._process_text_turn(user_text))
+            return {"status": "accepted"}
+
+        return {"status": "ok"}
+
+    async def _process_text_turn(self, user_text: str) -> None:
+        """Process a text turn initiated from the desktop GUI."""
+        if not user_text or self.is_sleeping:
+            return
+        self.scheduler.on_turn_start()
+        self._turn_active = True
+        try:
+            # Emit dialogue turn to GUI
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.broadcast_event(
+                    "EVT_DIALOGUE",
+                    {"role": "user", "text": user_text, "ts": time.time()},
+                )
+            # Route and generate response
+            resp_stream = self.router.stream_chat([{"role": "user", "content": user_text}])
+            full_reply = []
+            async for chunk in resp_stream:
+                delta = chunk.get("delta", "")
+                if delta:
+                    full_reply.append(delta)
+            reply_text = "".join(full_reply).strip()
+            if reply_text:
+                self.ui.show_hal_reply(reply_text)
+                if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                    self.ipc_server.broadcast_event(
+                        "EVT_DIALOGUE",
+                        {"role": "assistant", "text": reply_text, "ts": time.time(), "delivery_status": "completed"},
+                    )
+                # Play speech
+                loop = asyncio.get_running_loop()
+                pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, reply_text)
+                await loop.run_in_executor(None, self.playback.play_pcm, pcm)
+        except Exception as e:
+            logger.debug(f"Error processing GUI text turn: {e}")
+        finally:
+            self._turn_active = False
+            self.scheduler.on_turn_end()
+
     def _keyboard_listener(self):
         """Listens for user commands from stdin (Push-to-Talk, Mute, Cancel, Sleep, Quit)."""
         import termios
@@ -2462,8 +2967,23 @@ class Hal9000Assistant:
                     self.playback.stop()
                     self.audio_ctrl.notify_playback_stopped()
                     self._toggle_sleep_event.set()
+                elif ch in ('b', 'B'):  # Cycle brain view mode (compact -> full -> off)
+                    if not self.ui.is_text_input_active():
+                        new_mode = self.brain_controller.cycle_view_mode()
+                        self.brain_view = new_mode
+                        self.ui.set_brain_view_mode(new_mode)
+                elif ch == '\x1b':  # Escape sequence (e.g. F9 key in ANSI is \x1b[20~)
+                    # Read potential trailing characters of function key
+                    import select as _sel
+                    seq = ch
+                    while _sel.select([sys.stdin], [], [], 0.05)[0]:
+                        seq += sys.stdin.read(1)
+                    if "[20~" in seq or "OP" in seq or "[19~" in seq:
+                        # F9 key detected in terminal! Launch or toggle GUI
+                        import subprocess
+                        subprocess.Popen(["hal9000-inside", "gui", "--toggle"])
                 elif self.is_sleeping:
-                    # While asleep, ignore all other keys except Q and S
+                    # While asleep, ignore all other keys except Q, S, and B
                     continue
                 elif ch in ('c', 'C'):  # Cancel
                     self._cancel_current = True

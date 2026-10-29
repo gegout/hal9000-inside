@@ -48,7 +48,7 @@ enable_intel = true               # Force enable/disable Intel GPU acceleration 
 duration_minutes = 10.0           # Default duration for standalone headless sleep command (`hal9000-inside sleep`)
 
 [cli.runlocal]
-endpoint = "http://127.0.0.1:8089/v1" # Supervised local SmolLM3 endpoint URL
+endpoint = "http://127.0.0.1:8366/v1" # Local SmolLM3 endpoint URL (smollm3 snap)
 model = "smollm3-3b"                  # Local SmolLM3 model ID
 engine = "auto"                       # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
 barge_in = "auto"                     # Hands-free interruption mode: "auto" | "on" | "off"
@@ -97,15 +97,15 @@ parakeet_model_dir = "~/.cache/myna/models/parakeet-tdt-0.6b-v3-int8"
 # Layer 4: Engine Defaults & Cognitive Subsystems
 # ------------------------------------------------------------------------------
 
-# Sublayer 4.1: LLM Client, Supervised Local SmolLM3 & Second-Thought Reflection
+# Sublayer 4.1: LLM Client, Local SmolLM3 & Second-Thought Reflection
 [engine.llm]
 remote_base_url = "https://openrouter.ai/api/v1"
 remote_model = "meta-llama/llama-3.3-70b-instruct"
 remote_fallback_model = "qwen/qwen-2.5-72b-instruct"
-local_base_url = "http://127.0.0.1:8089/v1"
+local_base_url = "http://127.0.0.1:8366/v1"
 local_model = "smollm3-3b"
 local_engine = "auto"             # "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
-local_port = 8089
+local_port = 8366
 local_context_size = 4096
 local_parallel_slots = 1
 local_gpu_layers = 999
@@ -160,7 +160,7 @@ stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 da
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
 concurrency = 4                   # Concurrency limit for simultaneous requests
-user_agent = "HAL9000-Inside/0.6.2 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
+user_agent = "HAL9000-Inside/0.7.0 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
 """
 
 

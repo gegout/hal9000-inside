@@ -1,0 +1,17 @@
+test_429_cooldown (test_knowledge.Tests.test_429_cooldown) ... ok
+test_api_error_and_missing (test_knowledge.Tests.test_api_error_and_missing) ... ok
+test_arxiv_atom (test_knowledge.Tests.test_arxiv_atom) ... ok
+test_cancel_and_routing (test_knowledge.Tests.test_cancel_and_routing) ... ok
+test_gzip_response (test_knowledge.Tests.test_gzip_response) ... ok
+test_malformed (test_knowledge.Tests.test_malformed) ... ok
+test_retry_5xx (test_knowledge.Tests.test_retry_5xx) ... ok
+test_stackexchange_answers_and_backoff (test_knowledge.Tests.test_stackexchange_answers_and_backoff) ... ok
+test_stale_fallback (test_knowledge.Tests.test_stale_fallback) ... ok
+test_validation (test_knowledge.Tests.test_validation) ... ok
+test_wikidata_retains_qualifiers_references (test_knowledge.Tests.test_wikidata_retains_qualifiers_references) ... ok
+test_wikipedia_search_fetch_cache (test_knowledge.Tests.test_wikipedia_search_fetch_cache) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 1.168s
+
+OK

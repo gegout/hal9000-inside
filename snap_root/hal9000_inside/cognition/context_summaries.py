@@ -107,11 +107,14 @@ class ContextSummaryManager:
         memory_store: Optional[Any] = None,
         token_counter: Optional[Callable[[str], int]] = None,
         max_tokens: int = MAX_CONTEXT_SUMMARY_TOKENS,
+        brain_controller: Optional[Any] = None,
     ) -> None:
         self.memory_store = memory_store
         self._token_counter = token_counter or _default_token_counter
         self.max_tokens = max_tokens
+        self.brain_controller = brain_controller
         self._lock = threading.RLock()
+        self._update_seq = 0
 
         default_remote, remote_toks = compress_to_token_budget(
             DEFAULT_REMOTE_CONTEXT, self._token_counter, self.max_tokens
@@ -127,6 +130,46 @@ class ContextSummaryManager:
             self._load_from_store()
             if hasattr(self.memory_store, "register_mutation_callback"):
                 self.memory_store.register_mutation_callback(self._on_memory_mutation)
+
+        self._seed_brain_controller()
+
+    def set_brain_controller(self, brain_controller: Optional[Any]) -> None:
+        with self._lock:
+            self.brain_controller = brain_controller
+            self._seed_brain_controller()
+
+    def _seed_brain_controller(self) -> None:
+        if self.brain_controller is not None and hasattr(self.brain_controller, "_last_context_pair"):
+            try:
+                self.brain_controller._last_context_pair = (
+                    self._local.summary_text,
+                    self._remote.summary_text,
+                )
+            except Exception:
+                pass
+
+    def _emit_context_event(self, changed_kind: str, snap: ContextSnapshot) -> None:
+        if self.brain_controller is None:
+            return
+        try:
+            self._update_seq += 1
+            rec_id = f"ctx-{changed_kind}-{self._update_seq}"
+            self.brain_controller.publish_event(
+                event_type="CONTEXT",
+                turn_id=snap.source_turn_id,
+                task_id=None,
+                record_id=rec_id,
+                payload={
+                    "changed_kind": changed_kind,
+                    "local_context": self._local.summary_text,
+                    "local_tokens": self._local.token_count,
+                    "remote_context": self._remote.summary_text,
+                    "remote_tokens": self._remote.token_count,
+                    "source_turn_id": snap.source_turn_id,
+                },
+            )
+        except Exception as exc:
+            logger.debug("Failed to publish CONTEXT brain event: %s", exc)
 
     def set_token_counter(self, token_counter: Callable[[str], int]) -> None:
         with self._lock:
@@ -219,14 +262,23 @@ class ContextSummaryManager:
             if not summary_text or not summary_text.strip():
                 logger.debug("Rejected empty remote_context update; keeping previous snapshot")
                 return self._remote
+            cleaned_summary = summary_text
+            if self.memory_store is not None:
+                for d_term in list(getattr(self.memory_store, "_deleted_terms", set()) or set()):
+                    if d_term and len(d_term) >= 4 and d_term in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(d_term), "deleted record", cleaned_summary, flags=re.IGNORECASE)
+                for term_k, (o_str, n_str) in list((getattr(self.memory_store, "_superseded_terms", {}) or {}).items()):
+                    if term_k and term_k in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(o_str), n_str, cleaned_summary, flags=re.IGNORECASE)
             compressed, tok_count = compress_to_token_budget(
-                summary_text, self._token_counter, self.max_tokens
+                cleaned_summary, self._token_counter, self.max_tokens
             )
             if not compressed or tok_count == 0 or tok_count > self.max_tokens:
                 logger.warning("Rejected invalid remote_context update (tokens=%d); keeping previous", tok_count)
                 return self._remote
             self._remote = ContextSnapshot("remote_context", compressed, tok_count, source_turn_id)
             self._persist(self._remote)
+            self._emit_context_event("remote_context", self._remote)
             return self._remote
 
     def update_local_context(
@@ -239,14 +291,23 @@ class ContextSummaryManager:
             if not summary_text or not summary_text.strip():
                 logger.debug("Rejected empty local_context update; keeping previous snapshot")
                 return self._local
+            cleaned_summary = summary_text
+            if self.memory_store is not None:
+                for d_term in list(getattr(self.memory_store, "_deleted_terms", set()) or set()):
+                    if d_term and len(d_term) >= 4 and d_term in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(d_term), "deleted record", cleaned_summary, flags=re.IGNORECASE)
+                for term_k, (o_str, n_str) in list((getattr(self.memory_store, "_superseded_terms", {}) or {}).items()):
+                    if term_k and term_k in cleaned_summary.lower():
+                        cleaned_summary = re.sub(re.escape(o_str), n_str, cleaned_summary, flags=re.IGNORECASE)
             compressed, tok_count = compress_to_token_budget(
-                summary_text, self._token_counter, self.max_tokens
+                cleaned_summary, self._token_counter, self.max_tokens
             )
             if not compressed or tok_count == 0 or tok_count > self.max_tokens:
                 logger.warning("Rejected invalid local_context update (tokens=%d); keeping previous", tok_count)
                 return self._local
             self._local = ContextSnapshot("local_context", compressed, tok_count, source_turn_id)
             self._persist(self._local)
+            self._emit_context_event("local_context", self._local)
             return self._local
 
     def synthesize_local_context(

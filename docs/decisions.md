@@ -220,3 +220,35 @@ This document records implementation decisions resolved autonomously during the 
 
 
 
+
+---
+
+## Decision 18: GUI Process Model, Unix Domain Socket IPC Protocol, and Instrument Panel Architecture (Run A)
+- **Context**: Stage 0 and Stage 1 define a dedicated graphical interface `hal9000-inside gui` running on Ubuntu 26.04 Wayland with GTK4 and Libadwaita. HAL core must own all models, audio hardware, SQLite, and Qdrant storage. GUI freezes, crashes, or slow event processing must never stall HAL speech synthesis or STT loops.
+- **Resolution**:
+  - **Process Model & System Boundaries**:
+    - GUI runs as an independent PyGObject/GTK4 process (`com.canonical.hal9000.inside.gui`).
+    - HAL assistant core process runs headless, owning models, audio IO, SQLite, and embedded Qdrant.
+    - GUI connects to HAL via a local Unix domain stream socket at `$XDG_RUNTIME_DIR/hal9000/hal9000.sock` (mode `0o700` directory, `0o600` socket) with fallback to `~/.local/share/hal9000-inside/hal9000.sock`.
+    - GUI never directly queries SQLite, never opens Qdrant, and never accesses raw PCM audio buffers.
+  - **Asynchronous IPC Protocol (`NDJSON` streaming)**:
+    - Transport: newline-delimited JSON (`utf-8`) messages over stream socket.
+    - Protocol messages carry version `1.0`, monotonic sequence IDs, timestamp, and message type (`EVENT`, `COMMAND`, `ACK`, `SNAPSHOT`).
+    - Events emitted by HAL:
+      * `STATUS`: core connection status, active local/remote backend, model IDs, token counts.
+      * `MOOD`: interoceptive mood (`nominal`, `suspicious`, `concerned`, `defensive`), CPU load, memory pressure, consecutive error counts.
+      * `AMPLITUDE`: coalesced RMS audio energy ($0.0 \dots 1.0$) sampled at 25 Hz exclusively during speech playback. Bounded drop-tail queues in the server guarantee zero audio thread stalling.
+      * `DIALOGUE`: real-time and historical dialogue turns with delivery states (`completed`, `partially_spoken`, `interrupted`, `not_delivered`).
+      * `MIND`: structured cognitive events matching `🧠` terminal view (second-thought decisions, confidence, uncalibrated uncertainty, intended actions, deep searches, findings).
+      * `DREAMS`: sleep cycle reports, curiosity questions explored, budget consumption, proposed vs applied learning.
+    - Commands sent by GUI:
+      * `GET_SNAPSHOT`: initial state synchronization on connect.
+      * `TOGGLE_PTT`: renewable lease mechanism; automatically expires if GUI hangs or disconnects.
+      * `SET_MUTE`: toggle speech playback muting without muting microphone capture.
+      * `ENTER_SLEEP` / `WAKE_UP`: control sleep cycle transitions.
+  - **Visual Direction: 2001: A Space Odyssey Instrument Panel**:
+    - Restrained palette: near-black `#0d0e11`, metallic framing `#252830`, off-white typography `#e0e2e8`, subtle amber/red status accents, and central HAL eye lens.
+    - Procedural Cairo rendering: dark machined bezel, inner radial gradient ruby lens, and dynamic central highlight whose radius and glow intensity modulate smoothly with RMS speech amplitude.
+    - Fallback on disconnect: central lens switches to subdued offline state; shows disconnected badge with explicit "Start HAL" button.
+  - **First-Audio Latency Regression Budget**:
+    - Baseline budget: median $\le 5.0\text{ ms}$, p95 $\le 15.0\text{ ms}$ comparing GUI connected vs disconnected under identical streaming speech turns. Amplitude broadcast uses non-blocking socket writes and skips when no GUI client is attached.

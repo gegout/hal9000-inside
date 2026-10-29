@@ -285,10 +285,11 @@ class LLMClient:
         if reasoning is not None:
             payload["reasoning"] = reasoning
         elif self.is_local:
-            # Disable extended thinking (<think>...</think> / reasoning_content) on local SmolLM3 llama-server
-            # so token budget is spent on direct spoken output rather than reasoning_content
+            # Strictly enforce zero reasoning tokens / disable thinking for local SmolLM3
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             payload["reasoning_format"] = "deepseek"
+            payload["reasoning_budget"] = 0
+            payload["reasoning"] = {"effort": "none"}
         else:
             # Default to turning off extended thinking tokens so max_tokens budget is entirely dedicated to generation
             payload["reasoning"] = {"effort": "none"}
@@ -390,8 +391,13 @@ class LLMClient:
         if reasoning is not None:
             payload["reasoning"] = reasoning
         elif self.is_local:
+            # Strictly enforce zero reasoning tokens / disable thinking for local SmolLM3
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             payload["reasoning_format"] = "deepseek"
+            payload["reasoning_budget"] = 0
+            payload["reasoning"] = {"effort": "none"}
+        else:
+            payload["reasoning"] = {"effort": "none"}
         if provider is not None:
             payload["provider"] = provider
 

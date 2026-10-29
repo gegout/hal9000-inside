@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=HAL 9000 Inside
+Comment=HAL 9000 Voice Assistant Control Interface
+Exec=hal9000-inside gui
+Icon=terminal
+Terminal=false
+Type=Application
+Categories=Utility;AudioVideo;
+StartupWMClass=com.canonical.hal9000.inside.gui
+Keywords=HAL;9000;Assistant;Voice;AI;Adwaita;
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Toggle Window
+Exec=hal9000-inside gui --toggle

@@ -115,30 +115,43 @@ def cmd_doctor(args):
     else:
         print("  [INFO] Intel GPU: None detected")
 
-    # 7. Bundled SmolLM3 Local Inference Runtime & Model
-    from hal9000_inside.llm.local_server import (
-        verify_model_file,
-        discover_engine,
-        resolve_model_path,
-    )
-    explicit_model = Path(cfg_files["smollm3_model_path"]) if cfg_files.get("smollm3_model_path") else None
-    smollm3_path = resolve_model_path(explicit_model)
+    # 7. SmolLM3 Local Inference Service & Runtime
+    # First check if external smollm3 snap or endpoint is running
+    import urllib.request
+    snap_endpoint_active = False
     try:
-        mod_info = verify_model_file(smollm3_path, verify_sha256=False)
-        print(f"  [PASS] Bundled SmolLM3 model verified: {mod_info['path']} ({mod_info['size_bytes']} bytes)")
-    except Exception as mod_err:
-        print(f"  [FAIL] Bundled SmolLM3 model check failed: {mod_err}")
-        issues += 1
+        req = urllib.request.Request("http://127.0.0.1:8366/v1/models", headers={"User-Agent": "hal9000-doctor"})
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            if resp.status == 200:
+                snap_endpoint_active = True
+                print("  [PASS] SmolLM3 inference service active: http://127.0.0.1:8366/v1 (smollm3 snap)")
+    except Exception:
+        pass
 
-    try:
-        eng_res = discover_engine("auto")
-        print(
-            f"  [PASS] Bundled llama-server engine '{eng_res.selected_engine}' ready "
-            f"(available={', '.join(eng_res.available_engines)})"
+    if not snap_endpoint_active:
+        from hal9000_inside.llm.local_server import (
+            verify_model_file,
+            discover_engine,
+            resolve_model_path,
         )
-    except Exception as eng_err:
-        print(f"  [FAIL] Bundled llama-server engine unavailable: {eng_err}")
-        issues += 1
+        explicit_model = Path(cfg_files["smollm3_model_path"]) if cfg_files.get("smollm3_model_path") else None
+        smollm3_path = resolve_model_path(explicit_model)
+        try:
+            mod_info = verify_model_file(smollm3_path, verify_sha256=False)
+            print(f"  [PASS] Bundled SmolLM3 model verified: {mod_info['path']} ({mod_info['size_bytes']} bytes)")
+        except Exception as mod_err:
+            print(f"  [FAIL] Bundled SmolLM3 model check failed: {mod_err}")
+            issues += 1
+
+        try:
+            eng_res = discover_engine("auto")
+            print(
+                f"  [PASS] Bundled llama-server engine '{eng_res.selected_engine}' ready "
+                f"(available={', '.join(eng_res.available_engines)})"
+            )
+        except Exception as eng_err:
+            print(f"  [FAIL] Bundled llama-server engine unavailable: {eng_err}")
+            issues += 1
 
     # 8. Storage & Memory Paths
     storage_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
@@ -311,6 +324,8 @@ def cmd_run(args):
             system_prompt_path=getattr(args, "system_prompt", None),
             local_engine=getattr(args, "local_engine", None),
             barge_in_mode=getattr(args, "barge_in", None),
+            brain_view=getattr(args, "brain_view", None),
+            brain_log=getattr(args, "brain_log", None),
             config=cfg,
         )
     except RuntimeError as e:
@@ -420,6 +435,8 @@ def cmd_runlocal(args):
             system_prompt_path=system_prompt_path,
             local_engine=getattr(args, "local_engine", None),
             barge_in_mode=getattr(args, "barge_in", None),
+            brain_view=getattr(args, "brain_view", None),
+            brain_log=getattr(args, "brain_log", None),
             config=cfg,
         )
     except (FileNotFoundError, RuntimeError) as e:
@@ -485,6 +502,25 @@ def cmd_sleep(args):
     prediction = PredictionEngine(memory_store=memory)
     interoception = InteroceptionMonitor()
 
+    from hal9000_inside.ui import BrainActivityController, BrainJsonlLogger, TerminalUI
+    eff_brain_view = str(
+        getattr(args, "brain_view", None)
+        or cfg.get("cli", {}).get("brain_view", "compact")
+        or "compact"
+    ).strip().lower()
+    if eff_brain_view not in ("compact", "full", "off"):
+        eff_brain_view = "compact"
+    eff_brain_log = getattr(args, "brain_log", None) or cfg.get("cli", {}).get("brain_log") or None
+    ui = TerminalUI(brain_view_mode=eff_brain_view)
+    brain_jsonl = BrainJsonlLogger(eff_brain_log) if eff_brain_log else None
+    brain_ctrl = BrainActivityController(
+        view_mode=eff_brain_view,
+        jsonl_logger=brain_jsonl,
+        display_sink=ui.enqueue_brain_event,
+    )
+    if getattr(llm, "api_key", None):
+        brain_ctrl.register_secret(llm.api_key)
+
     budget = SleepBudget(
         max_minutes=duration_min,
         max_tokens=int(cfg_sleep.get("max_tokens", 10000)),
@@ -499,10 +535,8 @@ def cmd_sleep(args):
         interoception_monitor=interoception,
         budget=budget,
         data_dir=memory.data_dir,
+        brain_controller=brain_ctrl,
     )
-
-    from hal9000_inside.ui import TerminalUI
-    ui = TerminalUI()
 
     def _ui_cb(c_done, c_total, n_added, is_on, sec_left, dream=None):
         ui.update_sleep_status(
@@ -518,6 +552,8 @@ def cmd_sleep(args):
         summary = asyncio.run(sleep_mgr.run_sleep_cycle(ui_callback=_ui_cb))
         print(f"\nSleep complete: {summary.format_one_liner()}")
     finally:
+        brain_ctrl.close()
+        ui.restore()
         memory.close()
     return 0
 
@@ -643,7 +679,7 @@ def cmd_validate_barge_in(args):
     return 0 if rec.passed else 1
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     from hal9000_inside import __version__
     parser = argparse.ArgumentParser(description=f"HAL 9000 Inside v{__version__} - Ubuntu Voice Assistant")
     parser.add_argument("--version", "-v", action="version", version=f"hal9000-inside {__version__}")
@@ -683,15 +719,19 @@ def main():
     sleep_parser = subparsers.add_parser("sleep", help="Run sleep mode headless, no audio devices opened, then exit")
     sleep_parser.add_argument("--for", dest="duration", type=float, default=10.0, help="Duration in minutes to sleep")
     sleep_parser.add_argument("--data-dir", help="Custom data directory for SQLite and Qdrant")
+    sleep_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
+    sleep_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
 
     # run
     run_parser = subparsers.add_parser("run", help="Start voice assistant interactive loop")
     run_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
     run_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
+    run_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
+    run_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
     run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     run_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
     run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. google/gemini-2.5-flash-lite)")
-    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://127.0.0.1:8089/v1)")
+    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://127.0.0.1:8366/v1)")
     run_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000")
     run_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     run_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
@@ -711,7 +751,9 @@ def main():
     runlocal_parser = subparsers.add_parser("runlocal", help="Start voice assistant using only a local model")
     runlocal_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
     runlocal_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
-    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8089/v1)")
+    runlocal_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
+    runlocal_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
+    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8366/v1)")
     runlocal_parser.add_argument("--model", help="Local model ID (default: smollm3-3b)")
     runlocal_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000 (default: models/hal9000/system_prompt.md)")
     runlocal_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
@@ -729,6 +771,11 @@ def main():
     local_intel_group.add_argument("--intel", dest="intel", action="store_true", default=None, help="Force enable Intel GPU acceleration")
     local_intel_group.add_argument("--no-intel", dest="no_intel", action="store_true", default=None, help="Disable Intel GPU acceleration")
 
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.command == "doctor":

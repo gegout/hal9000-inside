@@ -2,7 +2,7 @@
 
 > *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-[![Version](https://img.shields.io/badge/version-0.6.2-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Version](https://img.shields.io/badge/version-0.8.0-crimson.svg)](https://github.com/cgegout/hal9000-inside)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
@@ -86,7 +86,7 @@
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.6.2_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.7.0_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record
@@ -249,7 +249,29 @@ hal9000-inside memory correct --id <MEMORY_UUID> --text "User is based in Lyon"
 hal9000-inside memory forget --id <MEMORY_UUID>
 ```
 
-### 6. Model Context Protocol Server (`mcp`)
+### 6. Desktop Control Interface & Wayland Shortcut Integration (`gui`)
+
+HAL 9000 Inside includes a companion GTK4 / Libadwaita desktop control window featuring the iconic *2001: A Space Odyssey* instrument panel aesthetic and a central procedurally-rendered HAL eye responding in real time to speech amplitude envelopes.
+
+```bash
+# Launch GUI window (or bring existing window forward if already open)
+hal9000-inside gui
+
+# Toggle GUI window visibility (show if hidden, hide if focused)
+hal9000-inside gui --toggle
+```
+
+#### Ubuntu 26.04 Wayland Shortcut Setup
+To bind global window toggling to a desktop shortcut:
+1. Open **GNOME Settings** $\rightarrow$ **Keyboard** $\rightarrow$ **Keyboard Shortcuts** $\rightarrow$ **Custom Shortcuts**.
+2. Click **+** (Add Shortcut).
+3. Set **Name**: `HAL 9000 Toggle`.
+4. Set **Command**: `hal9000-inside gui --toggle`.
+5. Set **Shortcut**: e.g. `<Super>h` or `<Super>F9`.
+
+*Note: In-window, pressing <kbd>F9</kbd> toggles window visibility directly. In the terminal session, pressing <kbd>F9</kbd> will launch or toggle the GUI window.*
+
+### 7. Model Context Protocol Server (`mcp`)
 Run HAL 9000's built-in stdio MCP server for external MCP clients:
 ```bash
 hal9000-inside mcp

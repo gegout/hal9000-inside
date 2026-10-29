@@ -78,7 +78,7 @@ class TestAssistantEndToEnd(unittest.TestCase):
         real_store = MemoryStore(data_dir=self.temp_dir, embedder=fake_embedder)
         fake_stt = FakeSTT(script=["Where are we?"])
         fake_tts = FakeTTS()
-        local_client = LLMClient(model="smollm3-3b", base_url="http://127.0.0.1:8089/v1", api_key="sk-fake", transport=fake_local_server.get_transport())
+        local_client = LLMClient(model="smollm3-3b", base_url="http://127.0.0.1:8366/v1", api_key="sk-fake", transport=fake_local_server.get_transport())
 
         from hal9000_inside.llm import LLMRouter
         router = LLMRouter(remote_client=None, local_client=local_client, force_local=True)

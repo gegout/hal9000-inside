@@ -5,6 +5,7 @@ from .manager import (
     AudioSink,
     AudioSource,
     AplaySink,
+    MeteredAudioSink,
     PwCatSink,
     PwCatSource,
     WavFileSink,

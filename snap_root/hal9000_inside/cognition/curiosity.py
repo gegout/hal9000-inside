@@ -51,11 +51,29 @@ class CuriosityEngine:
         if old_text and old_text.strip():
             needle = old_text.strip().lower()
             self.question_queue = [q for q in self.question_queue if needle not in q.lower()]
+        for d_term in getattr(self.memory, "_deleted_terms", set()):
+            if d_term:
+                self.question_queue = [q for q in self.question_queue if d_term.lower() not in q.lower()]
+        for o_str, n_str in getattr(self.memory, "_superseded_terms", {}).items():
+            if o_str:
+                import re as _re
+                self.question_queue = [
+                    _re.sub(_re.escape(o_str), n_str, q, flags=_re.IGNORECASE)
+                    for q in self.question_queue
+                ]
 
     def enqueue_questions(self, questions: List[str]):
         """Add newly discovered open questions to the curiosity queue."""
+        import re as _re
+        deleted_terms = getattr(self.memory, "_deleted_terms", set())
+        superseded_terms = getattr(self.memory, "_superseded_terms", {})
         for q in questions:
             clean_q = q.strip()
+            for o_str, n_str in superseded_terms.items():
+                if o_str and o_str.lower() in clean_q.lower():
+                    clean_q = _re.sub(_re.escape(o_str), n_str, clean_q, flags=_re.IGNORECASE)
+            if any(d_term and d_term.lower() in clean_q.lower() for d_term in deleted_terms):
+                continue
             if not clean_q or clean_q in self.completed_questions or clean_q in self.question_queue:
                 continue
             if len(self.question_queue) < self.max_pending:

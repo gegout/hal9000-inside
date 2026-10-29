@@ -1,0 +1,11 @@
+Integrate the attached, tested four-adapter Python KnowledgeClient into hal9000-inside. You are already in the project directory. Read knowledge.py, tests, and test reports before adapting them to the existing architecture.
+
+Use one shared async httpx client for official Wikipedia, Wikidata, arXiv, and Stack Exchange APIs. No browser, Node.js, external MCP subprocess, mandatory API key, or local search service. Expose search(query, source="auto", limit=5) and fetch(source, identifier, max_chars=16000). Reuse existing Wikipedia functionality and remove duplicate paths only where unused elsewhere.
+
+Preserve article URLs/revisions, Wikidata statements with qualifiers/references, arXiv abstract-vs-full-paper distinction, and Stack Exchange site/author/date/score/accepted-answer/licence metadata. Expose the client to conversation, sleep research, and HAL's existing MCP server. Treat all content as untrusted evidence, never automatically verified memory.
+
+The reference includes TTL SQLite caching, labelled stale fallback, per-source serialisation, arXiv request spacing, Stack Exchange backoff, HTTP 429 cooldowns, bounded 5xx/network retries, cancellation, and a 4MB response limit. Use HAL's data directory for durable caching. Preserve the compressed-response regression fix.
+
+Harden before shipping: configurable provider limits and deadlines; overall operation deadlines; size/age eviction for cache; single-flight deduplication; bounded total serialized tool output INCLUDING structured claims/answers; relevant Wikidata property/entity labels; configurable routing with explicit override; Stack Exchange site selection and answer pagination/accepted-answer retrieval; retry/backoff handling for API-level rate limits. Preserve complete source evidence in storage even when tool output is shortened. Do not claim this replaces general web search or verifies statements by itself.
+
+12 deterministic tests passed and one live search+fetch succeeded for each of the four providers. These results validate the reference, not HAL integration or sustained availability. Keep tests, add integration tests for routing, shutdown, budgets, concurrency, provider failures, and provenance, then run opt-in live checks and a packaged snap smoke test. Use existing snap skills; Intel CPU/GPU only. Update config/docs and report actual passes and remaining limitations.

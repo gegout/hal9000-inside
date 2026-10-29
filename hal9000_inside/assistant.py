@@ -203,10 +203,17 @@ class Hal9000Assistant:
         self.brain_jsonl_logger: Optional[BrainJsonlLogger] = (
             BrainJsonlLogger(self.brain_log_path) if self.brain_log_path else None
         )
+        def _sink_brain_event_to_ui_and_ipc(event):
+            self.ui.enqueue_brain_event(event)
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                from .ipc.protocol import MessageType
+                d = event.to_dict() if hasattr(event, "to_dict") else {}
+                self.ipc_server.broadcast_event(MessageType.EVT_MIND, d)
+
         self.brain_controller = BrainActivityController(
             view_mode=self.brain_view,
             jsonl_logger=self.brain_jsonl_logger,
-            display_sink=self.ui.enqueue_brain_event,
+            display_sink=_sink_brain_event_to_ui_and_ipc,
         )
         
         # Audio controller & mode
@@ -250,21 +257,34 @@ class Hal9000Assistant:
         )
 
         # Determine whether to manage a supervised local llama-server instance
-        self.manage_local_server = (
-            bool(manage_local_server)
-            if manage_local_server is not None
-            else (llm is None and not bool(endpoint_override))
-        )
+        # If an external endpoint is provided or the endpoint is already active (e.g. smollm3 snap),
+        # manage_local_server is set to False unless explicitly requested.
+        srv_port = int(cfg_llm.get("local_port", 8366))
+        try:
+            from urllib.parse import urlparse
+            parsed_u = urlparse(local_base)
+            if parsed_u.port:
+                srv_port = int(parsed_u.port)
+        except Exception:
+            pass
+
+        if manage_local_server is not None:
+            self.manage_local_server = bool(manage_local_server)
+        else:
+            if llm is not None or bool(endpoint_override):
+                self.manage_local_server = False
+            else:
+                # Check if an external local service (like smollm3 snap) is already running on srv_port
+                try:
+                    import socket
+                    with socket.create_connection(("127.0.0.1", srv_port), timeout=0.25):
+                        self.manage_local_server = False
+                except (OSError, ConnectionRefusedError):
+                    # Only spawn internal server if nothing is already listening on srv_port
+                    self.manage_local_server = True
+
         self.local_server: Optional[LocalServerManager] = None
         if self.manage_local_server:
-            srv_port = int(cfg_llm.get("local_port", 8089))
-            try:
-                from urllib.parse import urlparse
-                parsed_u = urlparse(local_base)
-                if parsed_u.port:
-                    srv_port = int(parsed_u.port)
-            except Exception:
-                pass
             model_cfg_path = cfg_files.get("smollm3_model_path")
             self.local_server = LocalServerManager(
                 LocalServerConfig(
@@ -412,6 +432,15 @@ class Hal9000Assistant:
         elif hasattr(self.playback, "reference_callback") and getattr(self.playback, "reference_callback", None) is None:
             self.playback.reference_callback = self.barge_in_detector.feed_reference_pcm
 
+        # Wrap playback in MeteredAudioSink to measure and stream dynamic RMS envelope to GUI
+        from .audio import MeteredAudioSink
+        self.metered_playback = MeteredAudioSink(
+            wrapped_sink=self.playback,
+            amplitude_callback=self._broadcast_amplitude,
+            sample_rate=native_tts_sr,
+        )
+        self.playback = self.metered_playback
+
         self.task_ledger = TaskLedger(brain_controller=self.brain_controller)
         self.speech_queue = OrderedSpeechQueue(
             tts=self.tts,
@@ -547,6 +576,13 @@ class Hal9000Assistant:
         self._cancel_current = False
         self._turn_active = False
 
+        # IPC Server for Desktop GUI and CLI integration
+        from .ipc import IpcServer, MessageType
+        self.ipc_server = IpcServer(
+            snapshot_provider=self._get_ipc_snapshot,
+            command_handler=self._handle_ipc_command,
+        )
+
     async def initialize(self):
         """Preload resident models and check readiness with a progress bar."""
         self.ui.header()
@@ -649,6 +685,10 @@ class Hal9000Assistant:
 
         # Step 7: Complete
         self.ui.show_progress(7, total_steps, "All subsystems operational.")
+        try:
+            await self.ipc_server.start()
+        except Exception as ie:
+            logger.debug(f"IPC server startup error: {ie}")
 
 
     async def run(self):
@@ -965,6 +1005,12 @@ class Hal9000Assistant:
                 if hasattr(self, "brain_controller") and self.brain_controller is not None:
                     self.brain_controller.close()
             except Exception:
+                pass
+            try:
+                if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                    await self.ipc_server.stop()
+            except Exception:
+                pass
                 pass
             self.ui.restore()
 
@@ -2277,6 +2323,7 @@ class Hal9000Assistant:
             local_failed = (
                 self.local_only
                 or "local" in err_str
+                or "8366" in err_str
                 or "8089" in err_str
                 or "connecterror" in err_str
                 or bool(last_local_str)
@@ -2304,7 +2351,7 @@ class Hal9000Assistant:
                 hal_reply = f"I am sorry{dave_tag}. External network databanks are unreachable, and the onboard local model is not responding."
             elif self.router.is_local or local_failed:
                 fault_summary = "Local model processing failure"
-                if "connection refused" in err_str or "connecterror" in err_str or "8089" in err_str or "connection attempts failed" in err_str:
+                if "connection refused" in err_str or "connecterror" in err_str or "8366" in err_str or "8089" in err_str or "connection attempts failed" in err_str:
                     hal_reply = f"I am sorry{dave_tag}. The onboard local model service is offline."
                 else:
                     hal_reply = f"I am sorry{dave_tag}. The onboard model encountered an internal processing error."
@@ -2645,6 +2692,17 @@ class Hal9000Assistant:
                 seconds_left=sec_left,
                 dream=dream,
             )
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                from .ipc.protocol import MessageType
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_MIND,
+                    {
+                        "curiosity_done": c_done,
+                        "curiosity_total": c_total,
+                        "notes_added": n_added,
+                        "active_question": dream,
+                    },
+                )
 
         # Run sleep cycle in background task
         self._sleep_task = asyncio.create_task(
@@ -2667,6 +2725,18 @@ class Hal9000Assistant:
                     summary = await self._sleep_task
                 except (asyncio.CancelledError, Exception):
                     summary = None
+            if summary is not None and hasattr(self, "ipc_server") and self.ipc_server is not None:
+                from .ipc.protocol import MessageType
+                d_payload = {
+                    "ts": time.time(),
+                    "duration_seconds": getattr(summary, "duration_seconds", 0.0),
+                    "tokens_used": getattr(summary, "tokens_used", 0),
+                    "web_fetches_used": getattr(summary, "web_fetches_used", 0),
+                    "notes_added": getattr(summary, "notes_written", 0),
+                    "questions_explored": getattr(summary, "questions_explored", []),
+                    "learnings": getattr(summary, "tunables_modified", []),
+                }
+                self.ipc_server.broadcast_event(MessageType.EVT_DREAM, d_payload)
             self._sleep_task = None
         else:
             summary = None
@@ -2739,6 +2809,131 @@ class Hal9000Assistant:
         else:
             return await self.mcp.call_tool(name, arguments)
 
+    def _broadcast_amplitude(self, amp: float) -> None:
+        """Broadcast 25 Hz RMS audio amplitude to connected GUI clients."""
+        if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+            from .ipc.protocol import MessageType
+            self.ipc_server.broadcast_event(
+                MessageType.EVT_AMPLITUDE,
+                {"amp": float(amp)},
+                is_amplitude=True,
+            )
+
+    def _get_ipc_snapshot(self) -> Dict[str, Any]:
+        """Generate structured snapshot for freshly connected GUI clients."""
+        status = {
+            "state": "sleeping" if self.is_sleeping else ("speaking" if getattr(self, "_turn_active", False) else "idle"),
+            "local_ready": True,
+            "local_model": getattr(self.router, "local_model", "smollm3-3b"),
+            "engine": getattr(self, "local_engine", "intel-gpu"),
+            "remote_reachable": not getattr(self.router, "is_local", False),
+            "remote_model": getattr(self.router, "remote_model", "openrouter / gemini-2.5-flash"),
+            "muted": getattr(self.metered_playback, "muted", False),
+            "ptt_active": getattr(self.audio_ctrl, "push_to_talk_active", False),
+        }
+        mood_str = "nominal"
+        cpu_l = 0.0
+        mem_p = 0.0
+        if hasattr(self, "interoception") and self.interoception is not None:
+            mood_str = self.interoception.get_mood()
+            from .cognition.interoception import get_cpu_load_1m, get_memory_pressure
+            cpu_l = get_cpu_load_1m() or 0.0
+            mem_p = get_memory_pressure() or 0.0
+
+        mood = {
+            "mood": mood_str,
+            "cpu_load": cpu_l,
+            "mem_pressure": mem_p,
+        }
+
+        # Dialogue history from memory
+        dialogue = []
+        if hasattr(self, "memory") and hasattr(self.memory, "get_recent_dialogue"):
+            try:
+                dialogue = self.memory.get_recent_dialogue(limit=25)
+            except Exception:
+                pass
+
+        return {
+            "status": status,
+            "mood": mood,
+            "dialogue": dialogue,
+            "mind": [],
+            "dreams": [],
+        }
+
+    async def _handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
+        """Handle incoming command from GUI."""
+        from .ipc.protocol import MessageType
+        m_type = getattr(msg, "type", str(msg))
+        payload = getattr(msg, "payload", {})
+
+        if m_type == MessageType.CMD_SET_MUTE:
+            is_muted = bool(payload.get("muted", False))
+            if hasattr(self, "metered_playback"):
+                self.metered_playback.muted = is_muted
+            return {"muted": is_muted}
+
+        elif m_type == MessageType.CMD_ENTER_SLEEP:
+            if not self.is_sleeping:
+                self._cancel_current = True
+                self.tts.cancel()
+                self.playback.stop()
+                self._toggle_sleep_event.set()
+            return {"status": "entering_sleep"}
+
+        elif m_type == MessageType.CMD_WAKE_UP:
+            if self.is_sleeping:
+                self.sleep_manager.request_wake()
+            return {"status": "waking"}
+
+        elif m_type == MessageType.CMD_INJECT_UTTERANCE:
+            user_text = str(payload.get("text", "")).strip()
+            if user_text:
+                # Trigger assistant turn with synthetic text input
+                asyncio.create_task(self._process_text_turn(user_text))
+            return {"status": "accepted"}
+
+        return {"status": "ok"}
+
+    async def _process_text_turn(self, user_text: str) -> None:
+        """Process a text turn initiated from the desktop GUI."""
+        if not user_text or self.is_sleeping:
+            return
+        self.scheduler.on_turn_start()
+        self._turn_active = True
+        try:
+            # Emit dialogue turn to GUI
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.broadcast_event(
+                    "EVT_DIALOGUE",
+                    {"role": "user", "text": user_text, "ts": time.time()},
+                )
+            # Route and generate response
+            resp_stream = self.router.stream_chat([{"role": "user", "content": user_text}])
+            full_reply = []
+            async for chunk in resp_stream:
+                delta = chunk.get("delta", "")
+                if delta:
+                    full_reply.append(delta)
+            reply_text = "".join(full_reply).strip()
+            if reply_text:
+                self.ui.show_hal_reply(reply_text)
+                if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                    self.ipc_server.broadcast_event(
+                        "EVT_DIALOGUE",
+                        {"role": "assistant", "text": reply_text, "ts": time.time(), "delivery_status": "completed"},
+                    )
+                # Play speech
+                loop = asyncio.get_running_loop()
+                pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, reply_text)
+                await loop.run_in_executor(None, self.playback.play_pcm, pcm)
+        except Exception as e:
+            logger.debug(f"Error processing GUI text turn: {e}")
+        finally:
+            self._turn_active = False
+            self.scheduler.on_turn_end()
+
     def _keyboard_listener(self):
         """Listens for user commands from stdin (Push-to-Talk, Mute, Cancel, Sleep, Quit)."""
         import termios
@@ -2777,6 +2972,16 @@ class Hal9000Assistant:
                         new_mode = self.brain_controller.cycle_view_mode()
                         self.brain_view = new_mode
                         self.ui.set_brain_view_mode(new_mode)
+                elif ch == '\x1b':  # Escape sequence (e.g. F9 key in ANSI is \x1b[20~)
+                    # Read potential trailing characters of function key
+                    import select as _sel
+                    seq = ch
+                    while _sel.select([sys.stdin], [], [], 0.05)[0]:
+                        seq += sys.stdin.read(1)
+                    if "[20~" in seq or "OP" in seq or "[19~" in seq:
+                        # F9 key detected in terminal! Launch or toggle GUI
+                        import subprocess
+                        subprocess.Popen(["hal9000-inside", "gui", "--toggle"])
                 elif self.is_sleeping:
                     # While asleep, ignore all other keys except Q, S, and B
                     continue
