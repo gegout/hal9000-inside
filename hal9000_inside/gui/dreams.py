@@ -1,10 +1,9 @@
-"""Dreams View for HAL 9000 Desktop Interface.
+"""Dreams View for HAL 9000 Desktop Interface with Sci-Fi Sleep Telemetry.
 
-Presents sleep cycle records and autonomous curiosity explorations:
-- Chronological sleep sessions with timestamps, durations, and budget consumption.
-- Questions explored during endogenous curiosity cycles.
-- Proposed vs validated vs applied learning changes.
-- Honest empty state when no sleep records exist yet.
+Features:
+- Sleep cycle records with timestamps, durations, and budget telemetry.
+- Curiosity research questions explored.
+- Clean minimal sci-fi cards.
 """
 
 from __future__ import annotations
@@ -27,8 +26,8 @@ class DreamsView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.send_cmd = send_cmd
 
-        self.set_margin_top(12)
-        self.set_margin_bottom(12)
+        self.set_margin_top(10)
+        self.set_margin_bottom(10)
         self.set_margin_start(12)
         self.set_margin_end(12)
 
@@ -39,18 +38,18 @@ class DreamsView(Gtk.Box):
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.append(self.scrolled)
 
-        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.scrolled.set_child(self.content_box)
 
         # Empty state status page (default when no dreams yet)
         self.empty_page = Adw.StatusPage()
         self.empty_page.set_icon_name("weather-clear-night-symbolic")
-        self.empty_page.set_title("No Sleep Records")
-        self.empty_page.set_description("HAL has not completed an autonomous sleep or consolidation cycle yet.")
+        self.empty_page.set_title("No Sleep Telemetry")
+        self.empty_page.set_description("Consolidation and curiosity cycles run automatically when idle.")
         self.content_box.append(self.empty_page)
 
         # Container for dream cards
-        self.cards_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.cards_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.cards_box.set_visible(False)
         self.content_box.append(self.cards_box)
 
@@ -69,8 +68,13 @@ class DreamsView(Gtk.Box):
 
         # Header
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        
+        icon = Gtk.Image.new_from_icon_name("weather-clear-night-symbolic")
+        icon.set_pixel_size(14)
+        header.append(icon)
+
         lbl_title = Gtk.Label()
-        lbl_title.set_markup(f"<b>🌙 SLEEP CYCLE</b> <span alpha='60%'>{time_str}</span>")
+        lbl_title.set_markup(f"<b>SLEEP CYCLE</b> <span alpha='50%'>{time_str}</span>")
         lbl_title.set_xalign(0.0)
         lbl_title.set_hexpand(True)
         header.append(lbl_title)
@@ -88,7 +92,7 @@ class DreamsView(Gtk.Box):
 
         meta_lbl = Gtk.Label(xalign=0.0, wrap=True)
         meta_lbl.set_markup(
-            f"Budget: <b>{tokens}</b> tokens • <b>{fetches}</b> web fetches • <b>{notes}</b> memory notes added"
+            f"Budget: <b>{tokens}</b> tokens • <b>{fetches}</b> fetches • <b>{notes}</b> memory notes"
         )
         card.append(meta_lbl)
 
@@ -98,21 +102,9 @@ class DreamsView(Gtk.Box):
             q_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             q_box.set_margin_top(4)
             for q in q_explored:
-                q_lbl = Gtk.Label(label=f"• {q}", wrap=True, selectable=True, xalign=0.0)
-                q_box.append(q_lbl)
+                lbl_q = Gtk.Label(label=f"• {q}", wrap=True, xalign=0.0)
+                q_box.append(lbl_q)
             expander.set_child(q_box)
             card.append(expander)
-
-        # Learnings / tunables changes
-        learnings = session.get("learnings", [])
-        if learnings:
-            exp_l = Gtk.Expander(label=f"Consolidated Self-Model Tunables ({len(learnings)})")
-            l_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            l_box.set_margin_top(4)
-            for l in learnings:
-                l_lbl = Gtk.Label(label=f"✔ {l}", wrap=True, selectable=True, xalign=0.0)
-                l_box.append(l_lbl)
-            exp_l.set_child(l_box)
-            card.append(exp_l)
 
         self.cards_box.append(card)

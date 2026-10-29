@@ -1,102 +1,199 @@
-/* 2001: A Space Odyssey Theme for HAL 9000 Desktop Interface */
+/* 2001: A Space Odyssey Sci-Fi HUD Theme for HAL 9000 Desktop Interface */
+
+@define-color hal_bg_black #060709;
+@define-color hal_panel_surface #0e1117;
+@define-color hal_panel_surface_hover #151922;
+@define-color hal_border_cyan rgba(0, 229, 255, 0.22);
+@define-color hal_border_cyan_bright #00e5ff;
+@define-color hal_cyan_text #00e5ff;
+@define-color hal_crimson #e01b24;
+@define-color hal_crimson_glow rgba(224, 27, 36, 0.4);
+@define-color hal_text_dim rgba(224, 226, 232, 0.65);
 
 window {
-    background-color: #0b0c0e;
+    background: radial-gradient(circle at 50% 25%, #10141e 0%, #060709 100%);
     color: #e0e2e8;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Ubuntu", sans-serif;
 }
 
 headerbar {
-    background-color: #121418;
-    border-bottom: 1px solid #232730;
+    background-color: #090b0f;
+    border-bottom: 1px solid rgba(0, 229, 255, 0.18);
     color: #ffffff;
+    min-height: 44px;
 }
 
-/* Central Eye Lens Status Text */
-.hal-lens-status {
+headerbar .title {
     font-family: monospace;
-    font-weight: bold;
+    font-size: 13px;
+    letter-spacing: 3px;
+    font-weight: 800;
+    color: #00e5ff;
+}
+
+/* Central Eye Lens Status & Sci-Fi Crosshairs */
+.hal-lens-status {
+    font-family: "Ubuntu Mono", monospace;
+    font-weight: 700;
     font-size: 11px;
-    letter-spacing: 2px;
-    color: #c0c4ce;
+    letter-spacing: 3px;
+    color: #00e5ff;
+    padding: 3px 10px;
+    background: rgba(0, 229, 255, 0.08);
+    border: 1px solid rgba(0, 229, 255, 0.25);
+    border-radius: 12px;
+}
+
+.hal-lens-container {
+    padding: 8px 0;
 }
 
 /* Offline / Disconnection Banner */
 .hal-offline-banner {
-    background-color: #381216;
-    border: 1px solid #c01c28;
+    background: linear-gradient(90deg, rgba(60, 16, 22, 0.9) 0%, rgba(30, 8, 12, 0.95) 100%);
+    border: 1px solid #e01b24;
     border-radius: 8px;
-    padding: 10px 14px;
+    padding: 8px 12px;
     color: #ffffff;
+    box-shadow: 0 0 12px rgba(224, 27, 36, 0.3);
+}
+
+/* Sci-Fi HUD Action Dock */
+.hal-hud-dock {
+    background: rgba(14, 17, 23, 0.85);
+    border: 1px solid rgba(0, 229, 255, 0.28);
+    border-radius: 28px;
+    padding: 8px 14px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6), inset 0 0 10px rgba(0, 229, 255, 0.05);
+}
+
+/* Round Sci-Fi HUD Control Buttons */
+.hal-hud-btn {
+    border-radius: 50%;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    background: #141822;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #c0c4ce;
+    transition: all 180ms ease-out;
+}
+
+.hal-hud-btn:hover {
+    background: #1c2230;
+    border-color: #00e5ff;
+    color: #00e5ff;
+    box-shadow: 0 0 8px rgba(0, 229, 255, 0.4);
+}
+
+.hal-hud-btn-ptt {
+    min-width: 54px;
+    min-height: 54px;
+    background: #191e2b;
+    border: 2px solid #00e5ff;
+    color: #00e5ff;
+}
+
+.hal-hud-btn-ptt:hover {
+    background: #202738;
+    box-shadow: 0 0 14px rgba(0, 229, 255, 0.6);
+}
+
+.hal-hud-btn-ptt-active {
+    background: #c01c28;
+    border-color: #ff3b47;
+    color: #ffffff;
+    box-shadow: 0 0 20px rgba(255, 59, 71, 0.8);
+}
+
+.hal-hud-btn-active {
+    background: rgba(224, 27, 36, 0.25);
+    border-color: #e01b24;
+    color: #ff5c65;
+    box-shadow: 0 0 10px rgba(224, 27, 36, 0.4);
+}
+
+/* Sci-Fi HUD Metric Cards */
+.hal-hud-metric-row {
+    background: rgba(14, 17, 23, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 8px 12px;
+}
+
+.hal-hud-chip {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+.hal-hud-chip:hover {
+    border-color: rgba(0, 229, 255, 0.35);
+}
+
+.hal-hud-chip-label {
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #00e5ff;
+    letter-spacing: 1px;
+}
+
+.hal-hud-chip-sub {
+    font-size: 10px;
+    color: rgba(224, 226, 232, 0.6);
 }
 
 /* Status Badges */
 .hal-badge-nominal {
-    background-color: rgba(46, 194, 126, 0.18);
+    background-color: rgba(46, 194, 126, 0.16);
     color: #2ec27e;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: bold;
+    font-family: monospace;
     border-radius: 6px;
-    padding: 2px 8px;
+    padding: 2px 6px;
+    border: 1px solid rgba(46, 194, 126, 0.3);
 }
 
 .hal-badge-warning {
-    background-color: rgba(245, 194, 17, 0.18);
+    background-color: rgba(245, 194, 17, 0.16);
     color: #f5c211;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: bold;
+    font-family: monospace;
     border-radius: 6px;
-    padding: 2px 8px;
+    padding: 2px 6px;
+    border: 1px solid rgba(245, 194, 17, 0.3);
 }
 
 .hal-badge-error {
-    background-color: rgba(224, 27, 36, 0.22);
+    background-color: rgba(224, 27, 36, 0.2);
     color: #e01b24;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: bold;
+    font-family: monospace;
     border-radius: 6px;
-    padding: 2px 8px;
+    padding: 2px 6px;
+    border: 1px solid rgba(224, 27, 36, 0.35);
 }
 
-/* Push to Talk Button */
-.hal-ptt-btn {
-    font-weight: bold;
-    background-color: #1c2028;
-    border: 1px solid #2e3544;
-    color: #e0e2e8;
-}
-
-.hal-ptt-btn:hover {
-    background-color: #252b36;
-}
-
-.hal-ptt-active {
-    background-color: #c01c28;
-    border-color: #e01b24;
-    color: #ffffff;
-}
-
-/* Dialogue Cards */
-.hal-dialogue-card {
-    background-color: #13151a;
-    border: 1px solid #222630;
-    border-radius: 8px;
-    padding: 10px 12px;
+/* Dialogue & Mind Cards */
+.hal-dialogue-card, .hal-mind-card, .hal-dream-card {
+    background-color: rgba(14, 17, 23, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 10px 14px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
 }
 
 .hal-dialogue-user {
-    border-left: 3px solid #3584e4;
+    border-left: 3px solid #00e5ff;
 }
 
 .hal-dialogue-assistant {
-    border-left: 3px solid #c01c28;
-}
-
-/* Mind View Structured Cards */
-.hal-mind-card {
-    background-color: #13151a;
-    border: 1px solid #222630;
-    border-radius: 8px;
-    padding: 10px 12px;
+    border-left: 3px solid #e01b24;
 }
 
 .hal-mind-st {
@@ -104,7 +201,7 @@ headerbar {
 }
 
 .hal-mind-search {
-    border-left: 3px solid #3584e4;
+    border-left: 3px solid #00e5ff;
 }
 
 .hal-mind-findings {
@@ -112,18 +209,27 @@ headerbar {
 }
 
 .hal-mind-context {
-    border-left: 3px solid #62a0ea;
+    border-left: 3px solid #3584e4;
 }
 
 .hal-mind-reflect {
-    border-left: 3px solid #f6d32d;
+    border-left: 3px solid #f5c211;
 }
 
-/* Dream Cards */
 .hal-dream-card {
-    background-color: #13151a;
-    border: 1px solid #242936;
     border-left: 3px solid #63459c;
-    border-radius: 8px;
-    padding: 10px 12px;
+}
+
+/* Bottom View Switcher Bar */
+viewswitcherbar {
+    background-color: #090b0f;
+    border-top: 1px solid rgba(0, 229, 255, 0.15);
+}
+
+viewswitcherbutton {
+    color: rgba(224, 226, 232, 0.55);
+}
+
+viewswitcherbutton:checked {
+    color: #00e5ff;
 }

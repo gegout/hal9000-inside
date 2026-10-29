@@ -1,11 +1,10 @@
-"""Dialogue View for HAL 9000 Desktop Interface.
+"""Dialogue View for HAL 9000 Desktop Interface with Sci-Fi Streamlined Layout.
 
-Provides:
-- Chronological, paginated dialogue history.
-- Delivery state badges: completed, partially_spoken, interrupted, not_delivered.
-- Selectable, copyable text with proper markup escaping.
-- Non-intrusive auto-scroll (only if user is already at bottom).
-- Expandable research citations/evidence.
+Features:
+- Streamlined chat flow with sci-fi telemetry cards.
+- Icon-based actions and delivery state indicators (spoken, interrupted, partial).
+- Expandable research citations.
+- Clean text submission with send icon button.
 """
 
 from __future__ import annotations
@@ -28,8 +27,8 @@ class DialogueView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.send_cmd = send_cmd
 
-        self.set_margin_top(12)
-        self.set_margin_bottom(12)
+        self.set_margin_top(10)
+        self.set_margin_bottom(10)
         self.set_margin_start(12)
         self.set_margin_end(12)
 
@@ -43,17 +42,19 @@ class DialogueView(Gtk.Box):
         self.turns_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.scrolled.set_child(self.turns_box)
 
-        # Bottom utterance input bar (for silent testing or desktop text queries)
-        input_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Bottom utterance input bar with icon action
+        input_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         input_bar.set_margin_top(4)
 
         self.entry_text = Gtk.Entry()
         self.entry_text.set_hexpand(True)
-        self.entry_text.set_placeholder_text("Send message to HAL...")
+        self.entry_text.set_placeholder_text("Transmit message to HAL 9000...")
         self.entry_text.connect("activate", self._on_send_clicked)
         input_bar.append(self.entry_text)
 
-        btn_send = Gtk.Button(label="Send")
+        btn_send = Gtk.Button()
+        btn_send.set_icon_name("mail-send-symbolic")
+        btn_send.set_tooltip_text("Transmit")
         btn_send.add_css_class("suggested-action")
         btn_send.connect("clicked", self._on_send_clicked)
         input_bar.append(btn_send)
@@ -81,12 +82,16 @@ class DialogueView(Gtk.Box):
         # Header: Role, Time, and Delivery Status Badge
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         
+        icon = Gtk.Image.new_from_icon_name(
+            "user-available-symbolic" if role == "user" else "camera-web-symbolic"
+        )
+        icon.set_pixel_size(14)
+        header_box.append(icon)
+
         role_label = Gtk.Label()
         time_str = datetime.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
-        if role == "user":
-            role_label.set_markup(f"<b>YOU</b> <span alpha='60%'>{time_str}</span>")
-        else:
-            role_label.set_markup(f"<b>HAL 9000</b> <span alpha='60%'>{time_str}</span>")
+        name = "TRANSMISSION" if role == "user" else "HAL 9000"
+        role_label.set_markup(f"<b>{name}</b> <span alpha='50%'>{time_str}</span>")
         role_label.set_xalign(0.0)
         role_label.set_hexpand(True)
         header_box.append(role_label)
@@ -94,55 +99,51 @@ class DialogueView(Gtk.Box):
         if role == "assistant":
             badge = Gtk.Label()
             if delivery_status == "completed":
-                badge.set_markup("<span size='small' foreground='#2ec27e'>✔ Spoken</span>")
+                badge.set_markup("<span size='small' foreground='#2ec27e'>✔ DELIVERED</span>")
             elif delivery_status == "interrupted":
-                badge.set_markup("<span size='small' foreground='#f5c211'>⚡ Interrupted</span>")
+                badge.set_markup("<span size='small' foreground='#f5c211'>⚡ INTERRUPTED</span>")
             elif delivery_status == "partially_spoken":
-                badge.set_markup("<span size='small' foreground='#e66100'>~ Partial</span>")
-            elif delivery_status == "not_delivered":
-                badge.set_markup("<span size='small' foreground='#e01b24'>✖ Not Delivered</span>")
+                badge.set_markup("<span size='small' foreground='#e01b24'>⚠ PARTIAL</span>")
             else:
-                badge.set_markup(f"<span size='small'>{delivery_status}</span>")
+                badge.set_markup(f"<span size='small' alpha='60%'>{html.escape(delivery_status.upper())}</span>")
             header_box.append(badge)
 
         row_card.append(header_box)
 
         # Message Text
-        content_label = Gtk.Label(label=text, wrap=True, selectable=True)
-        content_label.set_xalign(0.0)
-        content_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        row_card.append(content_label)
+        msg_label = Gtk.Label(wrap=True, selectable=True, xalign=0.0)
+        msg_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        msg_label.set_text(text)
+        row_card.append(msg_label)
 
-        # Expandable evidence citations if present
+        # Expandable citations
         if evidence:
-            expander = Gtk.Expander(label=f"Sources & Evidence ({len(evidence)})")
-            exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            exp_box.set_margin_top(4)
-            exp_box.set_margin_bottom(4)
-            for ev in evidence:
-                ev_lbl = Gtk.Label(label=f"• {ev}", wrap=True, selectable=True, xalign=0.0)
-                exp_box.append(ev_lbl)
-            expander.set_child(exp_box)
+            expander = Gtk.Expander(label=f"Sources ({len(evidence)})")
+            ev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            ev_box.set_margin_top(4)
+            for item in evidence:
+                url = item.get("url") or item.get("source") or str(item)
+                lbl_ev = Gtk.LinkButton.new_with_label(url, item.get("title") or url[:45] + "...")
+                lbl_ev.set_halign(Gtk.Align.START)
+                ev_box.append(lbl_ev)
+            expander.set_child(ev_box)
             row_card.append(expander)
 
         self.turns_box.append(row_card)
 
-        # Smooth auto-scroll to bottom
-        GLib.idle_add(self._scroll_to_bottom)
-
-    def _scroll_to_bottom(self) -> bool:
+        # Auto-scroll to bottom if near end
         adj = self.scrolled.get_vadjustment()
-        adj.set_value(adj.get_upper() - adj.get_page_size())
-        return False
+        if adj.get_upper() - adj.get_value() - adj.get_page_size() < 100:
+            GLib.idle_add(lambda: adj.set_value(adj.get_upper() - adj.get_page_size()) or False)
 
-    def _on_send_clicked(self, *args) -> None:
+    def _on_send_clicked(self, widget) -> None:
         text = self.entry_text.get_text().strip()
-        if not text:
-            return
-        self.entry_text.set_text("")
-        self.add_turn({
-            "role": "user",
-            "text": text,
-            "ts": time.time(),
-        })
-        self.send_cmd("CMD_INJECT_UTTERANCE", {"text": text})
+        if text:
+            self.entry_text.set_text("")
+            self.send_cmd("CMD_INJECT_UTTERANCE", {"text": text})
+            self.add_turn({
+                "role": "user",
+                "text": text,
+                "ts": time.time(),
+                "delivery_status": "delivered",
+            })
