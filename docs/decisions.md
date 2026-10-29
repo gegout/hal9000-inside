@@ -252,3 +252,18 @@ This document records implementation decisions resolved autonomously during the 
     - Fallback on disconnect: central lens switches to subdued offline state; shows disconnected badge with explicit "Start HAL" button.
   - **First-Audio Latency Regression Budget**:
     - Baseline budget: median $\le 5.0\text{ ms}$, p95 $\le 15.0\text{ ms}$ comparing GUI connected vs disconnected under identical streaming speech turns. Amplitude broadcast uses non-blocking socket writes and skips when no GUI client is attached.
+
+---
+
+## Decision 19: 180x240 Ultra-Compact Form Factor & Textless LED Array
+- **Context**: The desktop HUD window layout requires an ultra-compact 180x240 px footprint with maximum surface area dedicated to the iconic HAL 9000 red eye lens, and pure color LED status indicators (red, orange, yellow, green) without text.
+- **Resolution**:
+  - Window default size configured to `180, 240`.
+  - Lens (`HalLensWidget`) configured with `hexpand=True`, `vexpand=True` to dominate the window surface.
+  - Telemetry replaced with 4 circular status LEDs:
+    * 🔴 **Red**: Alert / Disconnected / Local model unavailable
+    * 🟠 **Orange**: Speech playback / Active PTT transmission / Microphone active
+    * 🟡 **Yellow**: Processing / Thought reflection / Sleep curiosity
+    * 🟢 **Green**: Systems nominal / Local model online and ready
+  - GNOME shortcut F9 registered globally via `org.gnome.settings-daemon.plugins.media-keys` pointing to `/home/cgegout/.local/bin/hal9000-inside gui --toggle`.
+
