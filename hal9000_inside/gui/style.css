@@ -1,94 +1,109 @@
-/* 2001: A Space Odyssey Sci-Fi HUD Theme for HAL 9000 Desktop Interface */
+/* 2001: A Space Odyssey Ultra-Compact Sci-Fi HUD Theme */
 
 @define-color hal_bg_black #060709;
 @define-color hal_panel_surface #0e1117;
 @define-color hal_panel_surface_hover #151922;
 @define-color hal_border_cyan rgba(0, 229, 255, 0.22);
-@define-color hal_border_cyan_bright #00e5ff;
 @define-color hal_cyan_text #00e5ff;
 @define-color hal_crimson #e01b24;
-@define-color hal_crimson_glow rgba(224, 27, 36, 0.4);
-@define-color hal_text_dim rgba(224, 226, 232, 0.65);
 
 window {
-    background: radial-gradient(circle at 50% 25%, #10141e 0%, #060709 100%);
+    background: radial-gradient(circle at 50% 20%, #10141e 0%, #060709 100%);
     color: #e0e2e8;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Ubuntu", sans-serif;
 }
 
 headerbar {
-    background-color: #090b0f;
-    border-bottom: 1px solid rgba(0, 229, 255, 0.18);
+    background-color: #080a0e;
+    border-bottom: 1px solid rgba(0, 229, 255, 0.20);
     color: #ffffff;
-    min-height: 44px;
+    min-height: 38px;
+    padding: 0 4px;
 }
 
 headerbar .title {
     font-family: monospace;
-    font-size: 13px;
-    letter-spacing: 3px;
-    font-weight: 800;
+    font-size: 11px;
+    letter-spacing: 2px;
+    font-weight: 700;
     color: #00e5ff;
+}
+
+/* Compact Integrated View Switcher */
+viewswitcher {
+    margin: 0;
+}
+
+viewswitcher button {
+    min-height: 32px;
+    min-width: 38px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    color: rgba(224, 226, 232, 0.55);
+}
+
+viewswitcher button:checked {
+    color: #00e5ff;
+    background: rgba(0, 229, 255, 0.12);
 }
 
 /* Central Eye Lens Status & Sci-Fi Crosshairs */
 .hal-lens-status {
     font-family: "Ubuntu Mono", monospace;
     font-weight: 700;
-    font-size: 11px;
-    letter-spacing: 3px;
+    font-size: 10px;
+    letter-spacing: 2px;
     color: #00e5ff;
-    padding: 3px 10px;
+    padding: 2px 8px;
     background: rgba(0, 229, 255, 0.08);
     border: 1px solid rgba(0, 229, 255, 0.25);
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
 .hal-lens-container {
-    padding: 8px 0;
+    padding: 4px 0;
 }
 
 /* Offline / Disconnection Banner */
 .hal-offline-banner {
     background: linear-gradient(90deg, rgba(60, 16, 22, 0.9) 0%, rgba(30, 8, 12, 0.95) 100%);
     border: 1px solid #e01b24;
-    border-radius: 8px;
-    padding: 8px 12px;
+    border-radius: 6px;
+    padding: 6px 10px;
     color: #ffffff;
-    box-shadow: 0 0 12px rgba(224, 27, 36, 0.3);
+    font-size: 11px;
 }
 
 /* Sci-Fi HUD Action Dock */
 .hal-hud-dock {
     background: rgba(14, 17, 23, 0.85);
-    border: 1px solid rgba(0, 229, 255, 0.28);
-    border-radius: 28px;
-    padding: 8px 14px;
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6), inset 0 0 10px rgba(0, 229, 255, 0.05);
+    border: 1px solid rgba(0, 229, 255, 0.25);
+    border-radius: 24px;
+    padding: 5px 10px;
+    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.6);
 }
 
 /* Round Sci-Fi HUD Control Buttons */
 .hal-hud-btn {
     border-radius: 50%;
-    min-width: 44px;
-    min-height: 44px;
+    min-width: 36px;
+    min-height: 36px;
     padding: 0;
     background: #141822;
     border: 1px solid rgba(255, 255, 255, 0.12);
     color: #c0c4ce;
-    transition: all 180ms ease-out;
+    transition: all 150ms ease-out;
 }
 
 .hal-hud-btn:hover {
     background: #1c2230;
     border-color: #00e5ff;
     color: #00e5ff;
-    box-shadow: 0 0 8px rgba(0, 229, 255, 0.4);
 }
 
 .hal-hud-btn-ptt {
-    min-width: 54px;
-    min-height: 54px;
+    min-width: 44px;
+    min-height: 44px;
     background: #191e2b;
     border: 2px solid #00e5ff;
     color: #00e5ff;
@@ -96,52 +111,44 @@ headerbar .title {
 
 .hal-hud-btn-ptt:hover {
     background: #202738;
-    box-shadow: 0 0 14px rgba(0, 229, 255, 0.6);
+    box-shadow: 0 0 10px rgba(0, 229, 255, 0.5);
 }
 
 .hal-hud-btn-ptt-active {
     background: #c01c28;
     border-color: #ff3b47;
     color: #ffffff;
-    box-shadow: 0 0 20px rgba(255, 59, 71, 0.8);
+    box-shadow: 0 0 16px rgba(255, 59, 71, 0.8);
 }
 
 .hal-hud-btn-active {
     background: rgba(224, 27, 36, 0.25);
     border-color: #e01b24;
     color: #ff5c65;
-    box-shadow: 0 0 10px rgba(224, 27, 36, 0.4);
 }
 
 /* Sci-Fi HUD Metric Cards */
-.hal-hud-metric-row {
-    background: rgba(14, 17, 23, 0.7);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
-    padding: 8px 12px;
-}
-
 .hal-hud-chip {
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 6px 10px;
+    border-radius: 6px;
+    padding: 5px 8px;
 }
 
 .hal-hud-chip:hover {
-    border-color: rgba(0, 229, 255, 0.35);
+    border-color: rgba(0, 229, 255, 0.30);
 }
 
 .hal-hud-chip-label {
     font-family: monospace;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     color: #00e5ff;
-    letter-spacing: 1px;
+    letter-spacing: 0.5px;
 }
 
 .hal-hud-chip-sub {
-    font-size: 10px;
+    font-size: 9px;
     color: rgba(224, 226, 232, 0.6);
 }
 
@@ -149,33 +156,33 @@ headerbar .title {
 .hal-badge-nominal {
     background-color: rgba(46, 194, 126, 0.16);
     color: #2ec27e;
-    font-size: 10px;
+    font-size: 9px;
     font-weight: bold;
     font-family: monospace;
-    border-radius: 6px;
-    padding: 2px 6px;
+    border-radius: 4px;
+    padding: 1px 5px;
     border: 1px solid rgba(46, 194, 126, 0.3);
 }
 
 .hal-badge-warning {
     background-color: rgba(245, 194, 17, 0.16);
     color: #f5c211;
-    font-size: 10px;
+    font-size: 9px;
     font-weight: bold;
     font-family: monospace;
-    border-radius: 6px;
-    padding: 2px 6px;
+    border-radius: 4px;
+    padding: 1px 5px;
     border: 1px solid rgba(245, 194, 17, 0.3);
 }
 
 .hal-badge-error {
     background-color: rgba(224, 27, 36, 0.2);
     color: #e01b24;
-    font-size: 10px;
+    font-size: 9px;
     font-weight: bold;
     font-family: monospace;
-    border-radius: 6px;
-    padding: 2px 6px;
+    border-radius: 4px;
+    padding: 1px 5px;
     border: 1px solid rgba(224, 27, 36, 0.35);
 }
 
@@ -183,53 +190,39 @@ headerbar .title {
 .hal-dialogue-card, .hal-mind-card, .hal-dream-card {
     background-color: rgba(14, 17, 23, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    padding: 10px 14px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    border-radius: 8px;
+    padding: 8px 10px;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
 }
 
 .hal-dialogue-user {
-    border-left: 3px solid #00e5ff;
+    border-left: 2px solid #00e5ff;
 }
 
 .hal-dialogue-assistant {
-    border-left: 3px solid #e01b24;
+    border-left: 2px solid #e01b24;
 }
 
 .hal-mind-st {
-    border-left: 3px solid #9141ac;
+    border-left: 2px solid #9141ac;
 }
 
 .hal-mind-search {
-    border-left: 3px solid #00e5ff;
+    border-left: 2px solid #00e5ff;
 }
 
 .hal-mind-findings {
-    border-left: 3px solid #2ec27e;
+    border-left: 2px solid #2ec27e;
 }
 
 .hal-mind-context {
-    border-left: 3px solid #3584e4;
+    border-left: 2px solid #3584e4;
 }
 
 .hal-mind-reflect {
-    border-left: 3px solid #f5c211;
+    border-left: 2px solid #f5c211;
 }
 
 .hal-dream-card {
-    border-left: 3px solid #63459c;
-}
-
-/* Bottom View Switcher Bar */
-viewswitcherbar {
-    background-color: #090b0f;
-    border-top: 1px solid rgba(0, 229, 255, 0.15);
-}
-
-viewswitcherbutton {
-    color: rgba(224, 226, 232, 0.55);
-}
-
-viewswitcherbutton:checked {
-    color: #00e5ff;
+    border-left: 2px solid #63459c;
 }

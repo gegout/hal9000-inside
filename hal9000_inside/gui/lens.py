@@ -26,7 +26,7 @@ import cairo
 class HalLensWidget(Gtk.DrawingArea):
     """Custom GTK4 DrawingArea rendering HAL's procedural eye with sci-fi HUD accents."""
 
-    def __init__(self, size: int = 150):
+    def __init__(self, size: int = 110):
         super().__init__()
         self.set_content_width(size)
         self.set_content_height(size)
@@ -77,7 +77,7 @@ class HalLensWidget(Gtk.DrawingArea):
         """Draw HAL 9000 lens using Cairo vector primitives and sci-fi reticle lines."""
         cx = width / 2.0
         cy = height / 2.0
-        radius = min(width, height) / 2.0 - 8.0
+        radius = min(width, height) / 2.0 - 6.0
 
         if radius <= 5:
             return
@@ -85,7 +85,7 @@ class HalLensWidget(Gtk.DrawingArea):
         cr.save()
 
         # 0. Outer Sci-Fi Reticle Brackets / Ticks
-        reticle_r = radius + 4.0
+        reticle_r = radius + 3.0
         cr.set_line_width(1.0)
         
         # Determine reticle color based on state
@@ -101,7 +101,7 @@ class HalLensWidget(Gtk.DrawingArea):
             cr.set_source_rgba(0.0, 0.9, 1.0, 0.28)
 
         # 4 Cardinal tick marks
-        tick_len = 5.0
+        tick_len = 4.0
         for angle in [0, math.pi / 2, math.pi, 3 * math.pi / 2]:
             x1 = cx + (reticle_r - tick_len) * math.cos(angle)
             y1 = cy + (reticle_r - tick_len) * math.sin(angle)
@@ -113,12 +113,11 @@ class HalLensWidget(Gtk.DrawingArea):
 
         # Corner bracket arcs
         for base_angle in [math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4]:
-            arc_span = 0.22
+            arc_span = 0.20
             cr.arc(cx, cy, reticle_r, base_angle - arc_span, base_angle + arc_span)
             cr.stroke()
 
         # 1. Outer machined metallic bezel (concentric rings)
-        # Outer bezel ring (dark metallic gray)
         cr.arc(cx, cy, radius, 0, 2 * math.pi)
         cr.set_source_rgb(0.10, 0.11, 0.14)
         cr.fill()
@@ -126,14 +125,14 @@ class HalLensWidget(Gtk.DrawingArea):
         # Bezel rim shadow / bevel
         cr.arc(cx, cy, radius, 0, 2 * math.pi)
         cr.set_source_rgb(0.05, 0.06, 0.07)
-        cr.set_line_width(2.0)
+        cr.set_line_width(1.5)
         cr.stroke()
 
         # Inner metallic groove
         groove_radius = radius * 0.90
         cr.arc(cx, cy, groove_radius, 0, 2 * math.pi)
         cr.set_source_rgb(0.18, 0.21, 0.26)
-        cr.set_line_width(1.5)
+        cr.set_line_width(1.0)
         cr.stroke()
 
         # 2. Outer rim of lens aperture

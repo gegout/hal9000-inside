@@ -1,15 +1,11 @@
-"""Home View for HAL 9000 Desktop Interface with Sci-Fi HUD Experience.
+"""Home View for HAL 9000 Desktop Interface with Ultra-Compact Sci-Fi HUD.
 
-Visual HUD Flow:
-- Dynamic procedural HAL eye lens with HUD reticle and real-time speech reactivity.
-- Status badge with minimal technical typography.
-- Floating Action Dock with clean, intuitive icon-first controls:
-  * Mic button (hold-to-talk PTT, pulse on active)
-  * Night/Sleep toggle icon
-  * Mute / Audio wave toggle icon
-- Sci-Fi Metric Chips: Local Engine, Remote Link, Curiosity, Mood.
-- Expandable diagnostic details on click for deep investigation without clutter.
-- Disconnected banner with "Start HAL" action when HAL process is offline.
+Streamlined flow:
+- Central procedural HAL lens with HUD reticle and speech reactivity.
+- Compact Status Tag with glowing cyan tech styling.
+- Circular Floating Action Dock (Mute, Hold-to-Talk, Sleep).
+- 2x2 Clean Metric Grid with icon + status indicator, removing verbose descriptions.
+- Expandable diagnostic drawer for optional deep drill-down.
 """
 
 from __future__ import annotations
@@ -29,18 +25,18 @@ from ..ipc.protocol import MessageType
 
 
 class HomeView(Gtk.Box):
-    """Sci-Fi instrument panel Home view with icon controls and minimal text."""
+    """Ultra-compact sci-fi instrument panel Home view."""
 
     def __init__(self, send_cmd: Callable[[str, Dict[str, Any]], Any]):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.send_cmd = send_cmd
         self._ptt_lease_timer: Optional[int] = None
         self._ptt_holding = False
 
-        self.set_margin_top(12)
-        self.set_margin_bottom(12)
-        self.set_margin_start(16)
-        self.set_margin_end(16)
+        self.set_margin_top(8)
+        self.set_margin_bottom(8)
+        self.set_margin_start(12)
+        self.set_margin_end(12)
 
         # Scrolled container for narrow/responsive view
         scrolled = Gtk.ScrolledWindow()
@@ -49,19 +45,19 @@ class HomeView(Gtk.Box):
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.append(scrolled)
 
-        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scrolled.set_child(content_box)
 
         # 1. Disconnection / Offline Banner
         self.banner_revealer = Gtk.Revealer()
         self.banner_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        banner_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         banner_box.add_css_class("hal-offline-banner")
         
         banner_icon = Gtk.Image.new_from_icon_name("network-server-symbolic")
         banner_box.append(banner_icon)
 
-        banner_lbl = Gtk.Label(label="HAL 9000 OFFLINE", xalign=0.0)
+        banner_lbl = Gtk.Label(label="HAL OFFLINE", xalign=0.0)
         banner_lbl.set_hexpand(True)
         banner_box.append(banner_lbl)
 
@@ -75,12 +71,12 @@ class HomeView(Gtk.Box):
         self.banner_revealer.set_child(banner_box)
         content_box.append(self.banner_revealer)
 
-        # 2. Central Eye Lens & Status Tag
-        lens_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        # 2. Central Eye Lens & Compact Status Tag
+        lens_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         lens_container.set_halign(Gtk.Align.CENTER)
         lens_container.add_css_class("hal-lens-container")
         
-        self.lens = HalLensWidget(size=150)
+        self.lens = HalLensWidget(size=110)
         lens_container.append(self.lens)
 
         self.status_sublabel = Gtk.Label(label="OFFLINE")
@@ -93,21 +89,21 @@ class HomeView(Gtk.Box):
         dock_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         dock_container.set_halign(Gtk.Align.CENTER)
 
-        action_dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        action_dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         action_dock.add_css_class("hal-hud-dock")
 
         # Audio Mute Toggle Button (Left)
         self.btn_mute = Gtk.ToggleButton()
         self.btn_mute.set_icon_name("audio-volume-high-symbolic")
-        self.btn_mute.set_tooltip_text("Mute / Unmute Voice Output (Speech only)")
+        self.btn_mute.set_tooltip_text("Mute speech")
         self.btn_mute.add_css_class("hal-hud-btn")
         self.btn_mute.connect("toggled", self._on_mute_toggle)
         action_dock.append(self.btn_mute)
 
-        # Large Central PTT Button (Hold to Talk)
+        # Central PTT Button (Hold to Talk)
         self.btn_ptt = Gtk.Button()
         self.btn_ptt.set_icon_name("audio-input-microphone-symbolic")
-        self.btn_ptt.set_tooltip_text("Push to Talk (Press and hold)")
+        self.btn_ptt.set_tooltip_text("Press & hold to speak")
         self.btn_ptt.add_css_class("hal-hud-btn")
         self.btn_ptt.add_css_class("hal-hud-btn-ptt")
         
@@ -120,7 +116,7 @@ class HomeView(Gtk.Box):
         # Sleep / Wake Toggle Button (Right)
         self.btn_sleep = Gtk.Button()
         self.btn_sleep.set_icon_name("weather-clear-night-symbolic")
-        self.btn_sleep.set_tooltip_text("Toggle Sleep & Memory Consolidation Mode")
+        self.btn_sleep.set_tooltip_text("Sleep / Wake")
         self.btn_sleep.add_css_class("hal-hud-btn")
         self.btn_sleep.connect("clicked", self._on_sleep_toggle)
         action_dock.append(self.btn_sleep)
@@ -128,27 +124,27 @@ class HomeView(Gtk.Box):
         dock_container.append(action_dock)
         content_box.append(dock_container)
 
-        # 4. Sci-Fi HUD Status Grid (Compact Minimalist Tiles)
+        # 4. Sci-Fi HUD Status Grid (Compact Minimalist 2x2 Grid)
         grid = Gtk.Grid()
-        grid.set_column_spacing(10)
-        grid.set_row_spacing(10)
+        grid.set_column_spacing(8)
+        grid.set_row_spacing(8)
         grid.set_column_homogeneous(True)
 
         # Tile 1: Local Model / GPU
         self.chip_local = self._create_hud_chip(
             icon_name="computer-symbolic",
-            title="LOCAL CORE",
-            sub="SmolLM3-3B (GPU)",
+            title="LOCAL",
+            sub="SmolLM3",
             badge_text="READY",
             badge_css="hal-badge-nominal"
         )
         grid.attach(self.chip_local["box"], 0, 0, 1, 1)
 
-        # Tile 2: Remote Second Thought
+        # Tile 2: Remote Neural Link
         self.chip_remote = self._create_hud_chip(
             icon_name="network-transmit-receive-symbolic",
-            title="NEURAL LINK",
-            sub="OpenRouter / Gemini",
+            title="REMOTE",
+            sub="OpenRouter",
             badge_text="ONLINE",
             badge_css="hal-badge-nominal"
         )
@@ -157,9 +153,9 @@ class HomeView(Gtk.Box):
         # Tile 3: Mood & Telemetry
         self.chip_mood = self._create_hud_chip(
             icon_name="speedometer-symbolic",
-            title="INTEROCEPTION",
-            sub="Nominal • CPU 0.1",
-            badge_text="STABLE",
+            title="SYSTEM",
+            sub="CPU 0.1",
+            badge_text="NOMINAL",
             badge_css="hal-badge-nominal"
         )
         grid.attach(self.chip_mood["box"], 0, 1, 1, 1)
@@ -168,7 +164,7 @@ class HomeView(Gtk.Box):
         self.chip_curiosity = self._create_hud_chip(
             icon_name="applications-science-symbolic",
             title="CURIOSITY",
-            sub="0 questions in queue",
+            sub="0 questions",
             badge_text="IDLE",
             badge_css="hal-badge-nominal"
         )
@@ -176,20 +172,20 @@ class HomeView(Gtk.Box):
 
         content_box.append(grid)
 
-        # 5. Expandable Sci-Fi Telemetry Details (Keeps main interface minimal)
+        # 5. Expandable Sci-Fi Telemetry Details (Keeps main interface ultra-clean)
         self.diag_expander = Gtk.Expander()
-        self.diag_expander.set_label("DIAGNOSTIC LOG")
-        self.diag_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.diag_box.set_margin_top(6)
-        self.diag_box.set_margin_bottom(6)
-        self.diag_box.set_margin_start(8)
-        self.diag_box.set_margin_end(8)
+        self.diag_expander.set_label("DIAGNOSTICS")
+        self.diag_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.diag_box.set_margin_top(4)
+        self.diag_box.set_margin_bottom(4)
+        self.diag_box.set_margin_start(6)
+        self.diag_box.set_margin_end(6)
 
-        self.lbl_second_thought = Gtk.Label(label="Action: standby • Confidence: 0.95 (Model est.)", xalign=0.0)
+        self.lbl_second_thought = Gtk.Label(label="Action: standby • Conf: 0.95", xalign=0.0)
         self.lbl_second_thought.add_css_class("hal-hud-chip-sub")
         self.diag_box.append(self.lbl_second_thought)
 
-        self.lbl_question = Gtk.Label(label="Active exploration: None", xalign=0.0, wrap=True)
+        self.lbl_question = Gtk.Label(label="Exploration: None", xalign=0.0, wrap=True)
         self.lbl_question.add_css_class("hal-hud-chip-sub")
         self.diag_box.append(self.lbl_question)
 
@@ -198,14 +194,14 @@ class HomeView(Gtk.Box):
 
     def _create_hud_chip(self, icon_name: str, title: str, sub: str, badge_text: str, badge_css: str) -> Dict[str, Any]:
         """Create a compact HUD metric chip."""
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box.add_css_class("hal-hud-chip")
 
         icon = Gtk.Image.new_from_icon_name(icon_name)
-        icon.set_pixel_size(20)
+        icon.set_pixel_size(16)
         box.append(icon)
 
-        text_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        text_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         text_vbox.set_hexpand(True)
 
         lbl_title = Gtk.Label(label=title, xalign=0.0)
@@ -252,17 +248,16 @@ class HomeView(Gtk.Box):
         local_ready = payload.get("local_ready", True)
         local_model = payload.get("local_model", "smollm3-3b")
         engine = payload.get("engine", "intel-gpu")
-        self.chip_local["sub"].set_text(f"{local_model} ({engine})")
+        self.chip_local["sub"].set_text(f"{local_model[:8]} ({engine[:5]})")
         if local_ready:
             self.chip_local["badge"].set_text("READY")
             self.chip_local["badge"].set_css_classes(["hal-badge-nominal"])
         else:
-            self.chip_local["badge"].set_text("UNAVAIL")
+            self.chip_local["badge"].set_text("DOWN")
             self.chip_local["badge"].set_css_classes(["hal-badge-error"])
 
         remote_reach = payload.get("remote_reachable", True)
-        remote_model = payload.get("remote_model", "openrouter / gemini-2.5-flash")
-        self.chip_remote["sub"].set_text(remote_model)
+        self.chip_remote["sub"].set_text("OpenRouter")
         if remote_reach:
             self.chip_remote["badge"].set_text("ONLINE")
             self.chip_remote["badge"].set_css_classes(["hal-badge-nominal"])
@@ -286,10 +281,8 @@ class HomeView(Gtk.Box):
         """Update from MOOD IPC event."""
         mood = payload.get("mood", "nominal")
         cpu = payload.get("cpu_load", 0.0)
-        mem = payload.get("mem_pressure", 0.0)
-        mem_str = f"{mem:.1f}%" if mem is not None else "0%"
-        self.chip_mood["sub"].set_text(f"CPU: {cpu:.2f} • PSI: {mem_str}")
-        self.chip_mood["badge"].set_text(mood.upper())
+        self.chip_mood["sub"].set_text(f"CPU {cpu:.2f}")
+        self.chip_mood["badge"].set_text(mood[:7].upper())
         if mood == "nominal":
             self.chip_mood["badge"].set_css_classes(["hal-badge-nominal"])
         elif mood == "suspicious":
@@ -301,16 +294,15 @@ class HomeView(Gtk.Box):
         """Update curiosity and second thought records."""
         q_cur = payload.get("curiosity_done", 0)
         q_tot = payload.get("curiosity_total", 0)
-        notes = payload.get("notes_added", 0)
-        self.chip_curiosity["sub"].set_text(f"{q_cur}/{q_tot} q's • {notes} notes")
+        self.chip_curiosity["sub"].set_text(f"{q_cur}/{q_tot} q's")
 
         st_act = payload.get("intended_action", "standby")
         st_conf = payload.get("confidence", 0.95)
-        self.lbl_second_thought.set_text(f"Action: {st_act} • Conf: {st_conf:.2f} (Model estimate)")
+        self.lbl_second_thought.set_text(f"Action: {st_act} • Conf: {st_conf:.2f}")
 
         active_q = payload.get("active_question")
         if active_q:
-            self.lbl_question.set_text(f"Active question: {active_q}")
+            self.lbl_question.set_text(f"Q: {active_q[:60]}...")
 
     def _on_start_hal_clicked(self, btn: Gtk.Button) -> None:
         """Trigger HAL background process launch via supported wrapper."""

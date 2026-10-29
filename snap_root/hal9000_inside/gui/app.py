@@ -1,12 +1,10 @@
-"""Application Window and Entry for HAL 9000 Desktop Interface.
+"""Compact Sci-Fi HUD Application Window for HAL 9000 Desktop Interface.
 
-Adw.Application managing single-instance window lifecycle:
-- Window size: ~420 x 560 initial.
-- View Switcher: Home, Dialogue, Mind, Dreams, Settings (disabled in Run A).
-- Keyboard shortcuts: F9 toggles visibility locally.
-- CLI argument `--toggle`: brings forward or hides running window.
-- Closing window hides it, keeping background IPC connection active.
-- Dedicated Quit action leaves HAL core assistant process running.
+Ultra-compact layout:
+- Window size: 360 x 480 (spacecraft instrument pod size).
+- HeaderBar integrates the compact Icon-Only ViewSwitcher (Home, Dialogue, Mind, Dreams).
+- Minimalist scifi framing and zero wasted vertical padding.
+- Single-instance lifecycle, Wayland toggle, F9 shortcut.
 """
 
 from __future__ import annotations
@@ -31,12 +29,12 @@ from ..ipc.protocol import IpcMessage, MessageType
 
 
 class HalWindow(Adw.ApplicationWindow):
-    """Main desktop instrument window."""
+    """Compact desktop instrument window."""
 
     def __init__(self, app: Adw.Application, client: IpcClient):
         super().__init__(application=app, title="HAL 9000")
         self.client = client
-        self.set_default_size(420, 560)
+        self.set_default_size(360, 480)
 
         # Intercept close-request to hide instead of terminate
         self.connect("close-request", self._on_close_request)
@@ -45,33 +43,40 @@ class HalWindow(Adw.ApplicationWindow):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(main_box)
 
-        # Header Bar
+        # View Stack
+        self.view_stack = Adw.ViewStack()
+        self.view_stack.set_vexpand(True)
+
+        # Header Bar with Integrated Compact Icon ViewSwitcher
         header = Adw.HeaderBar()
         header.set_show_end_title_buttons(True)
-        main_box.append(header)
+
+        view_switcher = Adw.ViewSwitcher()
+        view_switcher.set_stack(self.view_stack)
+        view_switcher.set_policy(Adw.ViewSwitcherPolicy.NARROW)
+        header.set_title_widget(view_switcher)
 
         # Menu button with Quit GUI action
         menu = Gio.Menu()
         menu.append("Quit GUI (HAL stays running)", "app.quit_gui")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
+        menu_btn.set_tooltip_text("Menu")
         menu_btn.set_menu_model(menu)
         header.pack_end(menu_btn)
 
-        # View Stack & Switcher
-        self.view_stack = Adw.ViewStack()
-        self.view_stack.set_vexpand(True)
+        main_box.append(header)
 
         # Home View
         self.home_view = HomeView(send_cmd=self._send_command)
         self.view_stack.add_titled_with_icon(
-            self.home_view, "home", "Home", "camera-photo-symbolic"
+            self.home_view, "home", "HAL", "camera-web-symbolic"
         )
 
         # Dialogue View
         self.dialogue_view = DialogueView(send_cmd=self._send_command)
         self.view_stack.add_titled_with_icon(
-            self.dialogue_view, "dialogue", "Dialogue", "user-available-symbolic"
+            self.dialogue_view, "dialogue", "Comms", "user-available-symbolic"
         )
 
         # Mind View
@@ -83,22 +88,16 @@ class HalWindow(Adw.ApplicationWindow):
         # Dreams View
         self.dreams_view = DreamsView(send_cmd=self._send_command)
         self.view_stack.add_titled_with_icon(
-            self.dreams_view, "dreams", "Dreams", "weather-clear-night-symbolic"
+            self.dreams_view, "dreams", "Sleep", "weather-clear-night-symbolic"
         )
 
         # Settings View (Gated/Disabled for Run A)
         self.settings_view = SettingsView()
         self.view_stack.add_titled_with_icon(
-            self.settings_view, "settings", "Settings", "emblem-system-symbolic"
+            self.settings_view, "settings", "Setup", "emblem-system-symbolic"
         )
 
         main_box.append(self.view_stack)
-
-        # Bottom View Switcher Bar
-        switcher_bar = Adw.ViewSwitcherBar()
-        switcher_bar.set_stack(self.view_stack)
-        switcher_bar.set_reveal(True)
-        main_box.append(switcher_bar)
 
         # Key controller for F9 toggle
         key_ctrl = Gtk.EventControllerKey.new()
@@ -192,7 +191,6 @@ class HalGuiApp(Adw.Application):
     def _on_ipc_connected(self) -> None:
         if self.window:
             self.window.home_view.set_connected(True)
-            # Request initial state snapshot
             self.client.send_command(MessageType.CMD_GET_SNAPSHOT, {})
 
     def _on_ipc_disconnected(self) -> None:
