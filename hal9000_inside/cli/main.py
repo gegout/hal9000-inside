@@ -157,28 +157,8 @@ def cmd_doctor(args):
     storage_dir = os.path.expanduser(cfg_env.get("data_dir", "~/.local/share/hal9000-inside"))
     print(f"  [PASS] Memory storage directory: {storage_dir}")
 
-    # 9. Barge-In Capability & Audio Duplex Diagnostic
-    from hal9000_inside.audio import resolve_barge_in_capability
-    requested_barge_in = (
-        getattr(args, "barge_in", None)
-        or cfg.get("cli", {}).get("barge_in")
-        or cfg.get("engine", {}).get("audio", {}).get("barge_in_mode", "auto")
-    )
-    cap_dev = cfg.get("cli", {}).get("capture_device") or "default"
-    play_dev = cfg.get("cli", {}).get("playback_device") or "default"
-    bi_res = resolve_barge_in_capability(
-        requested_barge_in,
-        profile_path=Path(storage_dir) / "barge_in_profile.json",
-        input_device=cap_dev,
-        output_device=play_dev,
-    )
-    print(
-        f"  [INFO] Barge-in mode: requested={bi_res.requested_mode.value}, "
-        f"effective={bi_res.effective_mode.value}, strategy={bi_res.active_strategy} "
-        f"(fingerprint={bi_res.device_fingerprint})"
-    )
-    print(f"         Reason: {bi_res.reason}")
-
+    # 9. Audio Mode Diagnostic
+    print("  [PASS] Audio operating mode: clean half-duplex turn-taking (barge-in & echo cancellation disabled)")
 
     if issues == 0:
         print("\nAll core system checks passed.")
@@ -361,7 +341,6 @@ def cmd_run(args):
             remote_deadline_seconds=getattr(args, "remote_deadline", None),
             system_prompt_path=getattr(args, "system_prompt", None),
             local_engine=getattr(args, "local_engine", None),
-            barge_in_mode=getattr(args, "barge_in", None),
             brain_view=getattr(args, "brain_view", None),
             brain_log=getattr(args, "brain_log", None),
             config=cfg,
@@ -472,7 +451,6 @@ def cmd_runlocal(args):
             local_only=True,
             system_prompt_path=system_prompt_path,
             local_engine=getattr(args, "local_engine", None),
-            barge_in_mode=getattr(args, "barge_in", None),
             brain_view=getattr(args, "brain_view", None),
             brain_log=getattr(args, "brain_log", None),
             config=cfg,
@@ -603,118 +581,7 @@ def cmd_mcp(args):
     return 0
 
 
-def cmd_calibrate_echo(args):
-    """Measure speaker-to-mic bleed, ambient noise, and echo delay for the active audio device pair."""
-    import asyncio
-    from pathlib import Path
-    from hal9000_inside.config import load_config
-    from hal9000_inside.audio import (
-        AplaySink,
-        ArecordSource,
-        PwCatSink,
-        PwCatSource,
-        run_echo_calibration,
-    )
-    from hal9000_inside.tts import HalPiperTTS
 
-    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
-    data_dir = getattr(args, "data_dir", None) or os.path.expanduser(
-        cfg.get("environment", {}).get("data_dir", "~/.local/share/hal9000-inside")
-    )
-    cap_dev = getattr(args, "device", None) or cfg.get("cli", {}).get("capture_device") or "default"
-    play_dev = getattr(args, "playback_device", None) or cfg.get("cli", {}).get("playback_device") or "default"
-
-    print(f"Calibrating acoustic echo profile (capture={cap_dev}, playback={play_dev})...")
-    tts = HalPiperTTS()
-    tts.load()
-    source = PwCatSource(device=cap_dev if cap_dev != "default" else None) if shutil.which("pw-cat") else ArecordSource(device=cap_dev)
-    sink = PwCatSink(device=play_dev if play_dev != "default" else None) if shutil.which("pw-cat") else AplaySink(device=play_dev)
-    profile_path = Path(data_dir) / "barge_in_profile.json"
-    profile = asyncio.run(
-        run_echo_calibration(
-            audio_source=source,
-            audio_sink=sink,
-            profile_path=profile_path,
-            input_device=cap_dev,
-            output_device=play_dev,
-            capture_sample_rate=16000,
-            playback_sample_rate=tts.sample_rate,
-        )
-    )
-    print(f"  Device fingerprint : {profile.device_fingerprint}")
-    print(f"  Ambient RMS        : {profile.measured_noise_floor_rms:.1f}")
-    print(f"  Playback bleed RMS : {profile.measured_echo_bleed_rms:.1f}")
-    print(f"  Attenuation ratio  : {profile.attenuation_ratio:.4f}")
-    print(f"  Estimated delay    : {profile.estimated_delay_ms:.1f} ms")
-    print(f"  Low-bleed profile  : {'YES' if profile.low_bleed_profile else 'NO'}")
-    print(f"Saved calibration profile to {profile_path}")
-    return 0
-
-
-def cmd_validate_barge_in(args):
-    """Run guided barge-in validation (echo-only false trigger test + interruption recall test)."""
-    import asyncio
-    from pathlib import Path
-    from hal9000_inside.config import load_config
-    from hal9000_inside.audio import (
-        AplaySink,
-        ArecordSource,
-        PwCatSink,
-        PwCatSource,
-        compute_audio_config_fingerprint,
-        load_barge_in_profile,
-        run_echo_calibration,
-        run_guided_barge_in_validation,
-    )
-    from hal9000_inside.tts import HalPiperTTS
-
-    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
-    data_dir = getattr(args, "data_dir", None) or os.path.expanduser(
-        cfg.get("environment", {}).get("data_dir", "~/.local/share/hal9000-inside")
-    )
-    cap_dev = getattr(args, "device", None) or cfg.get("cli", {}).get("capture_device") or "default"
-    play_dev = getattr(args, "playback_device", None) or cfg.get("cli", {}).get("playback_device") or "default"
-    tts = HalPiperTTS()
-    tts.load()
-    fp = compute_audio_config_fingerprint(cap_dev, play_dev, 16000, tts.sample_rate)
-    profile_path = Path(data_dir) / "barge_in_profile.json"
-    source = PwCatSource(device=cap_dev if cap_dev != "default" else None) if shutil.which("pw-cat") else ArecordSource(device=cap_dev)
-    sink = PwCatSink(device=play_dev if play_dev != "default" else None) if shutil.which("pw-cat") else AplaySink(device=play_dev)
-
-    cal, _ = load_barge_in_profile(profile_path)
-    if cal is None or cal.device_fingerprint != fp:
-        cal = asyncio.run(
-            run_echo_calibration(
-                audio_source=source,
-                audio_sink=sink,
-                profile_path=profile_path,
-                input_device=cap_dev,
-                output_device=play_dev,
-                capture_sample_rate=16000,
-                playback_sample_rate=tts.sample_rate,
-            )
-        )
-
-    rec = asyncio.run(
-        run_guided_barge_in_validation(
-            audio_source=source,
-            audio_sink=sink,
-            tts_engine=tts,
-            profile_path=profile_path,
-            input_device=cap_dev,
-            output_device=play_dev,
-            capture_sample_rate=16000,
-            playback_sample_rate=tts.sample_rate,
-        )
-    )
-    status = "PASSED" if rec.passed else "FAILED"
-    print(f"Guided Barge-In Validation: {status}")
-    print(f"  Device fingerprint : {rec.device_fingerprint}")
-    print(f"  False triggers     : {rec.silence_phase_false_triggers}")
-    print(f"  Recall             : {rec.recall * 100.0:.1f}% ({rec.prompted_interruptions_detected}/{rec.prompted_interruptions_total})")
-    print(f"  Median stop latency: {rec.median_onset_to_stop_ms:.1f} ms")
-    print(f"  Reason             : {rec.reason}")
-    return 0 if rec.passed else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -726,19 +593,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Run system diagnostics")
-    doctor_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Inspect effective barge-in mode for a requested setting")
-
-    # calibrate-echo
-    cal_parser = subparsers.add_parser("calibrate-echo", help="Calibrate acoustic speaker-to-microphone bleed and delay")
-    cal_parser.add_argument("--device", help="Capture device name")
-    cal_parser.add_argument("--playback-device", help="Playback device name")
-    cal_parser.add_argument("--data-dir", help="Data directory to store calibration profile")
-
-    # validate-barge-in
-    val_parser = subparsers.add_parser("validate-barge-in", help="Run guided barge-in validation for the current audio setup")
-    val_parser.add_argument("--device", help="Capture device name")
-    val_parser.add_argument("--playback-device", help="Playback device name")
-    val_parser.add_argument("--data-dir", help="Data directory to store validation profile")
 
     # import-key
     subparsers.add_parser("import-key", help="Securely import OpenRouter API key from stdin")
@@ -763,7 +617,6 @@ def build_parser() -> argparse.ArgumentParser:
     # run
     run_parser = subparsers.add_parser("run", help="Start voice assistant interactive loop")
     run_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
-    run_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
     run_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
     run_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
     run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
@@ -788,7 +641,6 @@ def build_parser() -> argparse.ArgumentParser:
     # runlocal
     runlocal_parser = subparsers.add_parser("runlocal", help="Start voice assistant using only a local model")
     runlocal_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
-    runlocal_parser.add_argument("--barge-in", choices=["auto", "on", "off"], default=None, help="Acoustic barge-in capability mode (default: auto)")
     runlocal_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
     runlocal_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
     runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8366/v1)")
@@ -822,10 +674,6 @@ def main():
 
     if args.command == "doctor":
         sys.exit(cmd_doctor(args))
-    elif args.command == "calibrate-echo":
-        sys.exit(cmd_calibrate_echo(args))
-    elif args.command == "validate-barge-in":
-        sys.exit(cmd_validate_barge_in(args))
     elif args.command == "import-key":
         sys.exit(cmd_import_key(args))
     elif args.command == "mcp":

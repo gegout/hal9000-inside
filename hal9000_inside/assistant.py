@@ -27,17 +27,11 @@ from typing import Any, Dict, List, Optional
 from hal9000_inside.audio import (
     AlsaCapture,
     AlsaPlayback,
-    BargeInCapabilityResolution,
-    BargeInDetector,
-    BargeInEventTimestamps,
-    BargeInMode,
     HalfDuplexAudioController,
-    HostAecStatus,
     PwCatSink,
     PwCatSource,
     SimpleVAD,
     list_audio_devices,
-    resolve_barge_in_capability,
 )
 from hal9000_inside.hardware import ComputeDeviceConfig, detect_system_gpus
 from hal9000_inside.llm import (
@@ -380,15 +374,6 @@ class Hal9000Assistant:
 
         # Half-duplex turn-taking: Barge-in and echo cancellation disabled per user specification.
         self.requested_barge_in_mode = "off"
-        self.barge_in_capability = BargeInCapabilityResolution(
-            requested_mode=BargeInMode.OFF,
-            effective_mode=BargeInMode.OFF,
-            supported=False,
-            active_strategy="half_duplex_off",
-            reason="Barge-in and echo cancellation disabled for clean half-duplex operation",
-            device_fingerprint="disabled",
-            host_aec=HostAecStatus(available=False, backend="none", reason="Disabled"),
-        )
         self.barge_in_detector = None
         self.barge_in_profile_path = None
 
@@ -419,7 +404,6 @@ class Hal9000Assistant:
         self._pending_bg_tasks: set[asyncio.Task[Any]] = set()
         self._user_speaking_now: bool = False
         self.last_turn_delivery_report: Optional[TurnDeliveryReport] = None
-        self.last_barge_in_timestamps: Optional[BargeInEventTimestamps] = None
         self.recent_openings: List[str] = []
         self._turn_sequence: int = 0
 
@@ -2454,7 +2438,7 @@ class Hal9000Assistant:
         if llm_error_count > 0:
             fluidity_issues.append("llm_error_recovered")
         if self._cancel_current or turn_delivery_status in ("partially_delivered", "unspoken"):
-            fluidity_issues.append("barge_in_interrupted")
+            fluidity_issues.append("speech_interrupted")
 
         fluidity_diag = "; ".join(fluidity_issues) if fluidity_issues else "fluid"
 
@@ -2813,14 +2797,6 @@ class Hal9000Assistant:
             # Live apply safe changes where applicable
             if "cli" in updates:
                 cli_up = updates["cli"]
-                if "barge_in" in cli_up and hasattr(self, "barge_in_detector") and self.barge_in_detector:
-                    mode_str = cli_up["barge_in"]
-                    if mode_str == "off":
-                        self.barge_in_detector.mode = BargeInMode.OFF
-                    elif mode_str == "on":
-                        self.barge_in_detector.mode = BargeInMode.ON
-                    else:
-                        self.barge_in_detector.mode = BargeInMode.AUTO
                 if "brain_view" in cli_up and hasattr(self, "brain_view") and self.brain_view:
                     self.brain_view.set_mode(cli_up["brain_view"])
             return {"status": "applied", "config": saved_cfg}

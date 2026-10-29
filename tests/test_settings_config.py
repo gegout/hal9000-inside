@@ -16,7 +16,7 @@ def test_default_config_schema_complete():
     assert "engine" in defaults
 
     assert defaults["cli"]["auto_mode"] is True
-    assert defaults["cli"]["barge_in"] in ("auto", "on", "off")
+    assert defaults["cli"]["brain_view"] in ("compact", "full", "off")
     assert defaults["engine"]["llm"]["local_port"] == 8366
     assert defaults["engine"]["llm"]["local_model"] == "smollm3-3b"
 
@@ -24,12 +24,13 @@ def test_default_config_schema_complete():
 def test_atomic_config_save_and_reload(tmp_path):
     cfg_file = str(tmp_path / "config.toml")
     initial_cfg = load_config(cfg_file)
-    assert initial_cfg["cli"]["barge_in"] == "auto"
+    assert initial_cfg["cli"]["auto_mode"] is True
+    assert initial_cfg["cli"]["brain_view"] == "compact"
 
     updates = {
         "cli": {
-            "barge_in": "off",
             "brain_view": "full",
+            "push_to_talk": True,
         },
         "engine": {
             "llm": {
@@ -38,14 +39,14 @@ def test_atomic_config_save_and_reload(tmp_path):
         }
     }
     saved = save_config_atomic(updates, config_path=cfg_file)
-    assert saved["cli"]["barge_in"] == "off"
     assert saved["cli"]["brain_view"] == "full"
+    assert saved["cli"]["push_to_talk"] is True
     assert saved["engine"]["llm"]["local_port"] == 8399
 
     # Re-reading from disk
     reloaded = load_config(cfg_file)
-    assert reloaded["cli"]["barge_in"] == "off"
     assert reloaded["cli"]["brain_view"] == "full"
+    assert reloaded["cli"]["push_to_talk"] is True
     assert reloaded["engine"]["llm"]["local_port"] == 8399
 
 

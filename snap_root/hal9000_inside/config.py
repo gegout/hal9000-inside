@@ -31,7 +31,6 @@ DEFAULT_CONFIG_TOML = """# =====================================================
 [cli]
 auto_mode = true                  # Auto conversation mode with continuous voice detection (false = push-to-talk)
 push_to_talk = false              # Explicit push-to-talk key trigger mode
-barge_in = "auto"                 # Hands-free interruption mode: "auto" | "on" | "off"
 brain_view = "compact"            # Brain activity stdout view: "compact" | "full" | "off"
 brain_log = ""                    # Optional append-only JSONL log path for brain activity events
 local_engine = "auto"             # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
@@ -51,7 +50,6 @@ duration_minutes = 10.0           # Default duration for standalone headless sle
 endpoint = "http://127.0.0.1:8366/v1" # Local SmolLM3 endpoint URL (smollm3 snap)
 model = "smollm3-3b"                  # Local SmolLM3 model ID
 engine = "auto"                       # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
-barge_in = "auto"                     # Hands-free interruption mode: "auto" | "on" | "off"
 system_prompt = "models/hal9000/system_prompt.md" # Markdown file describing the system prompt for HAL 9000
 
 # ------------------------------------------------------------------------------
@@ -128,8 +126,6 @@ vad_min_silence_duration_ms = 900 # Silence duration required to endpoint speech
 vad_min_speech_duration_ms = 150  # Minimum speech duration to qualify as a turn
 half_duplex_cooldown_seconds = 0.6# Mute cooldown period following speech playback
 hpf_cutoff_hz = 100.0             # High-pass filter cutoff frequency in Hz (removes chassis rumble & DC)
-barge_in_onset_frames = 3         # Consecutive duplex speech frames required to trigger barge-in
-barge_in_preroll_ms = 450         # Pre-roll duration (ms) preserved when user barges in
 
 # Sublayer 4.3: Cognitive Sleep & Consolidation Budgets
 [engine.sleep]
@@ -209,7 +205,7 @@ def save_config_atomic(updates: Dict[str, Any], config_path: str = CONFIG_PATH) 
     
     `updates` is a dictionary structured by section, e.g.:
     {
-        "cli": {"auto_mode": True, "barge_in": "auto"},
+        "cli": {"auto_mode": True},
         "engine.llm": {"local_port": 8366}
     }
     """

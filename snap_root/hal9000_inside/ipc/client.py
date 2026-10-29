@@ -133,17 +133,23 @@ class IpcClient:
             self._writer = None
 
     def _dispatch_callback(self, callback: Callable, *args: Any) -> None:
-        """Dispatch a callback safely to GLib main loop if available, else call directly."""
+        """Dispatch a callback safely to GLib main loop if GLib is currently running, else call directly."""
         try:
             import gi
             gi.require_version("GLib", "2.0")
             from gi.repository import GLib
-            GLib.idle_add(callback, *args)
+            # Check if GLib main loop is running in this thread or context
+            main_ctx = GLib.MainContext.default()
+            if main_ctx.is_owner() or GLib.main_depth() > 0:
+                GLib.idle_add(callback, *args)
+                return
         except Exception:
-            try:
-                callback(*args)
-            except Exception as e:
-                logger.error(f"Callback dispatch error: {e}")
+            pass
+
+        try:
+            callback(*args)
+        except Exception as e:
+            logger.error(f"Callback dispatch error: {e}")
 
     def send_command(
         self,
