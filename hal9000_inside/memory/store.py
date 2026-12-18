@@ -675,7 +675,16 @@ class MemoryStore:
                 except Exception:
                     pass
 
-            final_score = cosine_score * (
+            cat = (p.payload.get("category") or "").strip().lower()
+            prov = (p.payload.get("provenance") or "user").strip().lower()
+            # Prioritize personal/relational memories over bulky background web curiosity essays
+            category_multiplier = 1.0
+            if cat in ("user_profile", "preference", "user_context"):
+                category_multiplier = 1.15
+            elif cat == "curiosity" and prov == "web":
+                category_multiplier = 0.82
+
+            final_score = cosine_score * category_multiplier * (
                 1.0 + (self.salience_weight * salience) + (self.recency_weight * recency_factor)
             )
 

@@ -41,6 +41,7 @@ class DialogueView(Gtk.Box):
 
         self.turns_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.scrolled.set_child(self.turns_box)
+        self._turns: List[Dict[str, Any]] = []
 
         # Bottom utterance input bar with icon action
         input_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -71,6 +72,8 @@ class DialogueView(Gtk.Box):
 
         if not text:
             return
+
+        self._turns.append(turn)
 
         row_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row_card.add_css_class("hal-dialogue-card")

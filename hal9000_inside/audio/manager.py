@@ -398,11 +398,12 @@ class PwCatSource(AudioSource):
             stderr=asyncio.subprocess.DEVNULL,
         )
         chunk_size = frame_samples * 2
+        proc = self._proc
         try:
-            while True:
-                data = await self._proc.stdout.readexactly(chunk_size)
+            while proc and proc.stdout:
+                data = await proc.stdout.readexactly(chunk_size)
                 yield data
-        except (asyncio.IncompleteReadError, asyncio.CancelledError):
+        except (asyncio.IncompleteReadError, asyncio.CancelledError, AttributeError):
             pass
         finally:
             self.stop()
@@ -561,11 +562,12 @@ class ArecordSource(AudioSource):
         )
 
         chunk_size = frame_samples * 2  # 16-bit = 2 bytes per sample
+        proc = self._proc
         try:
-            while True:
-                data = await self._proc.stdout.readexactly(chunk_size)
+            while proc and proc.stdout:
+                data = await proc.stdout.readexactly(chunk_size)
                 yield data
-        except (asyncio.IncompleteReadError, asyncio.CancelledError):
+        except (asyncio.IncompleteReadError, asyncio.CancelledError, AttributeError):
             pass
         finally:
             self.stop()

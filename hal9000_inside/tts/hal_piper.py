@@ -125,6 +125,8 @@ class HalPiperTTS:
 
     def synthesize_wav_bytes(self, text: str) -> bytes:
         """Synthesize text into complete WAV bytes."""
+        if not text or not re.search(r'[a-zA-Z0-9]', text):
+            return b""
         if not self._voice:
             self.load()
         buf = io.BytesIO()
@@ -134,7 +136,11 @@ class HalPiperTTS:
 
     def synthesize_raw_pcm(self, text: str) -> bytes:
         """Synthesize text into raw 16-bit mono 22,050 Hz PCM bytes."""
+        if not text or not re.search(r'[a-zA-Z0-9]', text):
+            return b""
         wav_bytes = self.synthesize_wav_bytes(text)
+        if not wav_bytes:
+            return b""
         with io.BytesIO(wav_bytes) as bio:
             with wave.open(bio, "rb") as wf:
                 return wf.readframes(wf.getnframes())

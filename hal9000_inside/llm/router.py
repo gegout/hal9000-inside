@@ -23,18 +23,25 @@ from hal9000_inside.llm.client import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:8366/v1"
-DEFAULT_LOCAL_MODEL = "smollm3-3b"
+DEFAULT_LOCAL_ENDPOINT = "http://localhost:8336/v1"
+DEFAULT_LOCAL_MODEL = "gemma4-e4b"
 
 
 class ConnectivityMonitor:
     """Non-blocking background probe for remote endpoint connectivity."""
 
-    def __init__(self, endpoint: str = DEFAULT_BASE_URL, probe_interval_seconds: float = 15.0):
-        self.endpoint = endpoint
+    def __init__(
+        self,
+        endpoint: str = DEFAULT_BASE_URL,
+        probe_interval_seconds: float = 15.0,
+        api_key: Optional[str] = None,
+    ):
+        self.endpoint = endpoint.rstrip("/")
         self.probe_interval = probe_interval_seconds
+        self.api_key = api_key
         self.is_connected = True
         self.last_probe_time: float = 0.0
+        self._consecutive_failures: int = 0
         self._task: Optional[asyncio.Task] = None
         self._running = False
 
@@ -47,18 +54,28 @@ class ConnectivityMonitor:
         if self._task and not self._task.done():
             self._task.cancel()
 
-    async def probe_once(self, timeout_seconds: float = 2.0) -> bool:
-        """Cheap probe checking remote endpoint health."""
+    async def probe_once(self, timeout_seconds: float = 4.0) -> bool:
+        """Cheap probe checking remote endpoint health (requires 2 consecutive failures to mark offline)."""
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
             async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-                resp = await client.get(f"{self.endpoint}/models")
-                self.is_connected = (resp.status_code < 500)
+                resp = await client.get(f"{self.endpoint}/models", headers=headers)
+                ok = resp.status_code < 500
+                if ok:
+                    self._consecutive_failures = 0
+                    self.is_connected = True
+                else:
+                    self._consecutive_failures += 1
+                    if self._consecutive_failures >= 2:
+                        self.is_connected = False
                 self.last_probe_time = time.time()
                 return self.is_connected
         except Exception:
-            self.is_connected = False
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= 2:
+                self.is_connected = False
             self.last_probe_time = time.time()
-            return False
+            return self.is_connected
 
     async def _probe_loop(self):
         while self._running:

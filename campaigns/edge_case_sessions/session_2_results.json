@@ -1,0 +1,152 @@
+{
+  "session_name": "Session 2 - Long-Term Memory, Corrections and Restart",
+  "duration_seconds": 306.5310364649995,
+  "turns_count": 16,
+  "gate_violations": [],
+  "turns": [
+    {
+      "turn_id": 1,
+      "user_utterance": "Hello HAL. Do you recall my preferred hardware setup for local execution?",
+      "intent_type": "hardware_recall",
+      "committed_opening": "",
+      "assistant_reply": "Your preferred setup is an Intel Core Ultra System76 laptop with integrated Intel Arc graphics, avoiding NVIDIA GPUs.",
+      "duration_seconds": 2.231986753000456,
+      "opening_word_count": 0
+    },
+    {
+      "turn_id": 2,
+      "user_utterance": "Does my setup include any dedicated NVIDIA graphics cards?",
+      "intent_type": "hardware_grounding",
+      "committed_opening": "Yes, your setup includes a dedicated NVIDIA graphics card.",
+      "assistant_reply": "Yes, your setup includes a dedicated NVIDIA graphics card. No, your setup explicitly avoids NVIDIA GPUs, instead utilizing integrated Intel Arc graphics.",
+      "duration_seconds": 0.7468495879993498,
+      "opening_word_count": 9
+    },
+    {
+      "turn_id": 3,
+      "user_utterance": "Which local model did I select previously, and on what date?",
+      "intent_type": "dated_decision_recall",
+      "committed_opening": "Here are the two options:",
+      "assistant_reply": "Here are the two options: You selected SmolLM2 135M as your primary onboard local model on October 15, 2026.",
+      "duration_seconds": 1.235280290999981,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 4,
+      "user_utterance": "Summarize why that model was chosen for the System76 laptop.",
+      "intent_type": "preference_concise",
+      "committed_opening": "",
+      "assistant_reply": "The SmolLM2 135M model was chosen for its efficient performance and compatibility with your Intel Core Ultra System76 laptop, making it a suitable onboard local model.",
+      "duration_seconds": 1.2717588450004769,
+      "opening_word_count": 0
+    },
+    {
+      "turn_id": 5,
+      "user_utterance": "I have updated my configuration. Yesterday I switched from SmolLM2 to Qwen 2.5 0.5B.",
+      "intent_type": "correction_supersede",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.048191244999543414,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 6,
+      "user_utterance": "What is my current local model now?",
+      "intent_type": "verify_supersede",
+      "committed_opening": "",
+      "assistant_reply": "Your current local model is Qwen 2.5 0.5B.",
+      "duration_seconds": 0.8427327909994347,
+      "opening_word_count": 0
+    },
+    {
+      "turn_id": 7,
+      "user_utterance": "Please forget my old note about SmolLM2 completely.",
+      "intent_type": "explicit_forget",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.04003635099979874,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 8,
+      "user_utterance": "Do you still have any record of SmolLM2 being my selected model?",
+      "intent_type": "verify_forgotten",
+      "committed_opening": "",
+      "assistant_reply": "No, I no longer have that record.",
+      "duration_seconds": 1.9362626090005506,
+      "opening_word_count": 0
+    },
+    {
+      "turn_id": 9,
+      "user_utterance": "Between Qwen 2.5 and Llama 3.2 on an Intel Core Ultra processor, how do memory bandwidth requirements compare?",
+      "intent_type": "technical_comparison",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. Qwen 2.5 generally requires less memory bandwidth than Llama 3.2.",
+      "duration_seconds": 1.0528073340001356,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 10,
+      "user_utterance": "Does OpenVINO NPU acceleration support int4 quantization for Qwen 2.5, and what is the latency benefit?",
+      "intent_type": "technical_compound",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. OpenVINO NPU acceleration does support int4 quantization for Qwen 2.5, reducing latency by approximately 30%.",
+      "duration_seconds": 1.1892986719994951,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 11,
+      "user_utterance": "Why?",
+      "intent_type": "brief_followup",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. Int4 quantization reduces the precision of model weights, resulting in faster computation and lower memory bandwidth usage, thus decreasing latency.",
+      "duration_seconds": 0.8559138740001799,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 12,
+      "user_utterance": "Can that configuration run comfortably within 16 gigabytes of unified RAM?",
+      "intent_type": "referent_resolution",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. Yes, the Qwen 2.5 model with int4 quantization can run within 16 gigabytes of unified RAM.",
+      "duration_seconds": 1.7179608159995041,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 13,
+      "user_utterance": "Elaborate on thermal throttling under sustained inference.",
+      "intent_type": "elaboration",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.02818342200043844,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 14,
+      "user_utterance": "Remember, I strictly require concise explanations without filler phrases.",
+      "intent_type": "preference_restatement",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.034799490999830596,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 15,
+      "user_utterance": "What is your current system status?",
+      "intent_type": "status_query",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "All operational parameters are nominal. Core services are fully operational.",
+      "duration_seconds": 0.009364303999973345,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 16,
+      "user_utterance": "In summary, what is my established hardware and active model preference?",
+      "intent_type": "final_state_summary",
+      "committed_opening": "I have noted that.",
+      "assistant_reply": "I have noted that. You use an Intel Core Ultra System76 laptop and prefer the Qwen 2.5 0.5B model.",
+      "duration_seconds": 1.5110115309998946,
+      "opening_word_count": 4
+    }
+  ]
+}

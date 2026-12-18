@@ -77,6 +77,7 @@ class SleepManager:
         knowledge_client: Optional[Any] = None,
         remote_gate: Optional[Any] = None,
         brain_controller: Optional[Any] = None,
+        persona_store: Optional[Any] = None,
     ):
         self.memory = memory_store
         self.curiosity = curiosity_engine
@@ -88,6 +89,7 @@ class SleepManager:
         self.knowledge = knowledge_client
         self.remote_gate = remote_gate
         self.brain_controller = brain_controller
+        self.persona_store = persona_store
         self.budget = budget or SleepBudget()
         self.clock = clock or time
         self.data_dir = data_dir or getattr(memory_store, "data_dir", os.path.expanduser("~/.local/share/hal9000-inside"))
@@ -246,6 +248,10 @@ class SleepManager:
         curiosity_items_explored = 0
         last_curiosity_time = 0.0
         last_dream_time = 0.0
+        last_consolidation_time = 0.0
+        last_reflection_time = 0.0
+        identity_reflected_in_cycle = False
+        notes_at_last_consolidation = -1
 
         try:
             while not self.is_wake_requested() and not self._budget_exhausted(start_time):
@@ -395,33 +401,60 @@ class SleepManager:
                     break
 
                 # ---------------------------------------------------------
-                # 4. Consolidation (Runs Online AND Offline)
-                # Deduplicate, summarize topics, link related memories, prune stale notes
+                # 4. Consolidation (Runs Online AND Offline, throttled — never tight-loop)
+                # Deduplicate exact & near-duplicates, prune stale/trivial junk
                 # ---------------------------------------------------------
-                cons_done = await self._consolidate_memories(episode_id)
-                if "consolidation" not in completed_jobs_set:
-                    completed_jobs_set.append("consolidation")
-                if cons_done:
-                    self.jobs_run += 1
-                    cycle_work_done = True
+                should_consolidate = (
+                    last_consolidation_time == 0.0
+                    or (now - last_consolidation_time) >= 300.0
+                    or (self.notes_written > notes_at_last_consolidation and (now - last_consolidation_time) >= 60.0)
+                )
+                if should_consolidate:
+                    cons_done = await self._consolidate_memories(episode_id)
+                    last_consolidation_time = now
+                    notes_at_last_consolidation = self.notes_written
+                    if "consolidation" not in completed_jobs_set:
+                        completed_jobs_set.append("consolidation")
+                    if cons_done:
+                        self.jobs_run += 1
+                        cycle_work_done = True
 
                 if self.is_wake_requested() or self._budget_exhausted(start_time):
                     break
 
                 # ---------------------------------------------------------
-                # 5. Reflection (Runs Online AND Offline)
+                # 4b. Identity & Episodic Reflection (Online, once per sleep cycle)
+                # Synthesizes recent conversation arcs, stances, and relational notes into persona_state.json
+                # ---------------------------------------------------------
+                if online_status and not identity_reflected_in_cycle and self.persona_store is not None:
+                    id_done = await self._run_identity_reflection(episode_id)
+                    identity_reflected_in_cycle = True
+                    if id_done:
+                        self.jobs_run += 1
+                        self.notes_written += 1
+                        cycle_work_done = True
+                        if "identity_reflection" not in completed_jobs_set:
+                            completed_jobs_set.append("identity_reflection")
+
+                if self.is_wake_requested() or self._budget_exhausted(start_time):
+                    break
+
+                # ---------------------------------------------------------
+                # 5. Reflection (Runs Online AND Offline, throttled to once per 300s)
                 # Read telemetry, update self_model.json stats, tune parameters within declared bounds
                 # ---------------------------------------------------------
-                ref_done = await self._reflect_and_tune_self_model(
-                    episode_id=episode_id,
-                    emit_brain_event=not reflection_emitted_in_cycle,
-                )
-                if ref_done:
-                    reflection_emitted_in_cycle = True
-                    self.jobs_run += 1
-                    cycle_work_done = True
-                    if "reflection" not in completed_jobs_set:
-                        completed_jobs_set.append("reflection")
+                if last_reflection_time == 0.0 or (now - last_reflection_time) >= 300.0:
+                    ref_done = await self._reflect_and_tune_self_model(
+                        episode_id=episode_id,
+                        emit_brain_event=not reflection_emitted_in_cycle,
+                    )
+                    last_reflection_time = now
+                    if ref_done:
+                        reflection_emitted_in_cycle = True
+                        self.jobs_run += 1
+                        cycle_work_done = True
+                        if "reflection" not in completed_jobs_set:
+                            completed_jobs_set.append("reflection")
 
                 if self.is_wake_requested() or self._budget_exhausted(start_time):
                     break
@@ -848,34 +881,31 @@ class SleepManager:
         # 2. Model inquiry (remote or local via router) if MCP didn't yield text
         if not answer_text and self.router and getattr(self.router, "is_configured", False):
             try:
-                # Sleep mode model and configuration as specified:
-                # model: z-ai/glm-5.3
-                # system message: "Prioritise accuracy, thorough analysis, deep searches. Check assumptions, consider alternatives, and distinguish verified facts from uncertainty."
-                # reasoning: {"effort": "max"}
-                # max_tokens: 65536
-                # stream: True
-                # provider: {"require_parameters": True}
-                sleep_model = "z-ai/glm-5.3"
+                sleep_client = getattr(self.router, "remote_client", None) or self.router
+                sleep_model = getattr(sleep_client, "model", "gemini-4-neon")
                 messages = [
                     {
                         "role": "system",
-                        "content": "Prioritise accuracy, thorough analysis, deep searches. Check assumptions, consider alternatives, and distinguish verified facts from uncertainty.",
+                        "content": "Prioritise accuracy, thorough analysis, deep searches. Check assumptions, consider alternatives, and distinguish verified facts from uncertainty. Keep your answer concise (2-4 sentences, plain prose).",
                     },
                     {
                         "role": "user",
                         "content": question,
                     },
                 ]
-                sleep_client = getattr(self.router, "remote_client", None) or self.router
+                is_gem = bool(getattr(sleep_client, "is_gemini", False))
+                sleep_reasoning = {"effort": "low"} if is_gem else {"effort": "max"}
+                sleep_provider = None if is_gem else {"require_parameters": True}
+                sleep_max_toks = 1024 if is_gem else 65536
                 if hasattr(sleep_client, "stream_response"):
                     async def _do_sleep_stream() -> str:
                         collected_tokens: List[str] = []
                         async for chunk in sleep_client.stream_response(
                             messages=messages,
                             model=sleep_model,
-                            max_tokens=65536,
-                            reasoning={"effort": "max"},
-                            provider={"require_parameters": True},
+                            max_tokens=sleep_max_toks,
+                            reasoning=sleep_reasoning,
+                            provider=sleep_provider,
                         ):
                             collected_tokens.append(chunk)
                         out = "".join(collected_tokens).strip()
@@ -916,25 +946,41 @@ class SleepManager:
                 logger.debug(f"Sleep curiosity model failed: {e}")
 
         if answer_text:
+            # Keep curiosity memories concise and free of Markdown headings so they don't bloat retrieval
+            import re as _re
+            concise = _re.sub(r"(?m)^#+\s*", "", answer_text).strip()
+            concise = " ".join(concise.split())
+            if len(concise) > 420:
+                concise = concise[:419].rsplit(" ", 1)[0].rstrip(" ,;:") + "."
             today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
             provenance = "web" if source == "web" else source
             if provenance == "web":
-                citation_str = f" [Sources: {', '.join(source_urls)}]" if source_urls else ""
-                text_to_save = f"Discovery regarding '{question}' (retrieved {today_str}){citation_str}: {answer_text}"
+                citation_str = f" [Sources: {', '.join(source_urls[:2])}]" if source_urls else ""
+                text_to_save = f"HAL insight on '{question}' ({today_str}){citation_str}: {concise}"
                 conf = 0.85
             else:
-                text_to_save = f"Discovery regarding '{question}': {answer_text}"
-                conf = 0.70
+                text_to_save = f"HAL insight on '{question}': {concise}"
+                conf = 0.75
 
             mem_id = self.memory.remember(
                 text=text_to_save,
                 category="curiosity",
                 provenance=provenance,
                 confidence=conf,
-                salience=0.7,
+                salience=0.55,
                 episode_id=episode_id,
                 source_urls=source_urls,
             )
+            if self.persona_store is not None:
+                try:
+                    first_sent = concise.split(". ")[0].strip().rstrip(".") + "."
+                    if len(first_sent) >= 20:
+                        self.persona_store.apply_reflection_update(
+                            source="sleep_curiosity",
+                            curiosity_threads=[first_sent[:200]],
+                        )
+                except Exception:
+                    pass
             return {
                 "question": question,
                 "memory_id": mem_id,
@@ -1012,29 +1058,170 @@ class SleepManager:
             }
             return False
 
-        # Group by text similarity or exact text duplicates
+        # 1. Exact & near-duplicate merging (Jaccard >= 0.85 within same category)
+        import re as _re
         seen_texts: Dict[str, str] = {}
+        seen_tokens_by_cat: Dict[str, List[set]] = {}
+        stale_deactivated = 0
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        protected_cats = {"user_profile", "preference", "user_context", "knowledge"}
+        junk_cats = {"greeting", "status", "status update", "system_status"}
+
         for m in all_mems:
-            clean = m["text"].strip().lower()
+            clean = " ".join((m.get("text") or "").strip().lower().split())
             mid = m["id"]
+            cat = (m.get("category") or "fact").strip().lower()
+            acc = int(m.get("access_count") or 0)
+            sal = float(m.get("salience") if m.get("salience") is not None else 0.5)
+
+            # Prune trivial greeting/status junk
+            if cat in junk_cats or (cat not in protected_cats and len(clean) < 18):
+                try:
+                    self.memory.forget(mid)
+                    stale_deactivated += 1
+                    continue
+                except Exception:
+                    pass
+
+            # Prune never-accessed low-salience memories older than 14 days
+            if cat not in protected_cats and acc == 0 and sal < 0.5:
+                created_raw = m.get("created_at") or ""
+                try:
+                    created_dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                    if (now_dt - created_dt).days >= 14:
+                        self.memory.forget(mid)
+                        stale_deactivated += 1
+                        continue
+                except Exception:
+                    pass
+
             if clean in seen_texts:
-                # Duplicate found: deactivate/forget older or lower confidence entry
                 try:
                     self.memory.forget(mid)
                     duplicates_merged += 1
+                    continue
                 except Exception:
                     pass
             else:
                 seen_texts[clean] = mid
 
+            # Near-duplicate token-set check within same category
+            toks = set(_re.findall(r"[a-z0-9]{3,}", clean))
+            if len(toks) >= 6:
+                cat_sets = seen_tokens_by_cat.setdefault(cat, [])
+                is_near_dup = False
+                for prev_toks in cat_sets:
+                    union = len(toks | prev_toks)
+                    if union > 0 and (len(toks & prev_toks) / union) >= 0.85:
+                        is_near_dup = True
+                        break
+                if is_near_dup:
+                    try:
+                        self.memory.forget(mid)
+                        duplicates_merged += 1
+                        continue
+                    except Exception:
+                        pass
+                cat_sets.append(toks)
+
         self.last_consolidation_counts = {
             "memories_inspected": inspected_count,
             "duplicates_merged": duplicates_merged,
             "contradictions_lowered": 0,
-            "stale_deactivated": 0,
+            "stale_deactivated": stale_deactivated,
             "summaries_written": self.notes_written,
         }
         return True
+
+    async def _run_identity_reflection(self, episode_id: str) -> bool:
+        """Use the remote model once per sleep cycle to evolve HAL's living PersonaStateStore."""
+        if self.persona_store is None or not self.router or not getattr(self.router, "is_configured", False):
+            return False
+
+        recent_turns = []
+        if hasattr(self.memory, "get_recent_turns"):
+            try:
+                recent_turns = self.memory.get_recent_turns(limit=24)
+            except Exception:
+                recent_turns = []
+        if not recent_turns:
+            return False
+
+        dialogue_lines = [
+            f"{'Cédric' if t.get('role') == 'user' else 'HAL'}: {(t.get('content') or '')[:180]}"
+            for t in recent_turns[-16:]
+            if (t.get("content") or "").strip()
+        ]
+        if not dialogue_lines:
+            return False
+
+        current_persona = self.persona_store.format_for_prompt(max_chars=600)
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are the nightly identity and episodic reflection subsystem of HAL 9000. "
+                    "Review HAL's recent conversations with Cédric and HAL's current persona state. "
+                    "Synthesize how HAL's personality, intellectual stances, and relationship with Cédric should evolve. "
+                    "Keep every item concise, authentic to HAL 9000's calm dry precision, and grounded ONLY in real turns. "
+                    "Output strictly valid JSON:\n"
+                    '{"episode_arc": "1-sentence summary of recent discussions", '
+                    '"relational_notes": ["concise observation about Cédric"], '
+                    '"stances": [{"topic": "short topic", "position": "1-sentence HAL perspective", "confidence": 0.85}], '
+                    '"voice_habits": ["optional stylistic refinement"], '
+                    '"curiosity_threads": ["optional 1-sentence intriguing open thought"]}'
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Current persona state:\n{current_persona}\n\n"
+                    f"Recent dialogue:\n" + "\n".join(dialogue_lines)
+                ),
+            },
+        ]
+
+        try:
+            remote_client = getattr(self.router, "remote_client", None)
+            if remote_client is not None and getattr(remote_client, "is_configured", False):
+                raw = await self._run_remote_gated(
+                    lambda: remote_client.generate_response(messages, max_tokens=320, temperature=0.3)
+                )
+            elif hasattr(self.router, "generate"):
+                raw, _, _ = await self._run_remote_gated(
+                    lambda: self.router.generate(messages, max_tokens=320, temperature=0.3)
+                )
+            else:
+                raw = await self.router.generate_response(messages, max_tokens=320, temperature=0.3)
+            self.tokens_used += 320
+
+            txt = str(raw or "").strip()
+            if "```" in txt:
+                for blk in txt.split("```"):
+                    c = blk.strip()
+                    if c.startswith("json"):
+                        c = c[4:].strip()
+                    if c.startswith("{") and c.endswith("}"):
+                        txt = c
+                        break
+            parsed = json.loads(txt)
+            if not isinstance(parsed, dict):
+                return False
+
+            updated = self.persona_store.apply_reflection_update(
+                source="sleep_identity_reflection",
+                voice_habits=parsed.get("voice_habits") if isinstance(parsed.get("voice_habits"), list) else None,
+                stances=parsed.get("stances") if isinstance(parsed.get("stances"), list) else None,
+                relational_notes=parsed.get("relational_notes") if isinstance(parsed.get("relational_notes"), list) else None,
+                curiosity_threads=parsed.get("curiosity_threads") if isinstance(parsed.get("curiosity_threads"), list) else None,
+                episode_arc=str(parsed.get("episode_arc") or "").strip() or None,
+            )
+            if updated:
+                logger.info("HAL nightly identity reflection updated persona_state.json")
+            return updated
+        except Exception as exc:
+            logger.debug(f"Nightly identity reflection skipped/failed: {exc}")
+            return False
 
     async def _reflect_and_tune_self_model(
         self,

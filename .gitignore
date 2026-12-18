@@ -23,3 +23,5 @@ runtimes
 # Temporary test artifacts
 tests/__pycache__/
 snap_root/hal9000_inside/__pycache__/
+artifacts/
+.agents/

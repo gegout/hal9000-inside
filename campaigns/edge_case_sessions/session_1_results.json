@@ -1,0 +1,161 @@
+{
+  "session_name": "Session 1 - Short-Term Context & Conversational Repair",
+  "duration_seconds": 305.0272952739997,
+  "turns_count": 17,
+  "gate_violations": [],
+  "turns": [
+    {
+      "turn_id": 1,
+      "user_utterance": "I'm in Cancun for the week.",
+      "intent_type": "disclosure",
+      "committed_opening": "Enjoy your week in Cancun.",
+      "assistant_reply": "Enjoy your week in Cancun.",
+      "duration_seconds": 0.7989827359997435,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 2,
+      "user_utterance": "Did I say I'm in Cancun?",
+      "intent_type": "grounded_question",
+      "committed_opening": "Yes, you said you're there for the week.",
+      "assistant_reply": "Yes, you said you're there for the week.",
+      "duration_seconds": 0.024003989999982878,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 3,
+      "user_utterance": "Is that safe?",
+      "intent_type": "uncertain_question",
+      "committed_opening": "That depends on the specific conditions and precautions.",
+      "assistant_reply": "That depends on the specific conditions and precautions. Cancun is generally considered a safe tourist destination, with low crime rates compared to other major cities.",
+      "duration_seconds": 1.140806249999514,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 4,
+      "user_utterance": "Why?",
+      "intent_type": "compound_followup",
+      "committed_opening": "Because they are both asking the same question.",
+      "assistant_reply": "Because they are both asking the same question. Cancun has a strong police presence and robust security measures in place to protect tourists.",
+      "duration_seconds": 0.6565115430003061,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 5,
+      "user_utterance": "I am planning a fictional diving trip to the local barrier reef tomorrow morning.",
+      "intent_type": "disclosure",
+      "committed_opening": "I hope you enjoy your time there.",
+      "assistant_reply": "I hope you enjoy your time there.",
+      "duration_seconds": 0.027572844000133045,
+      "opening_word_count": 7
+    },
+    {
+      "turn_id": 6,
+      "user_utterance": "What depth should I plan for, and should I choose Cozumel or the local reef?",
+      "intent_type": "compound_question",
+      "committed_opening": "Let's compare the two options:",
+      "assistant_reply": "Let's compare the two options: The Mesoamerican Reef, near Cancun, offers dives ranging from 20 to 100 feet. Cozumel is known for its strong currents, so the local reef might be a better choice for a more relaxed dive.",
+      "duration_seconds": 1.4423712039997554,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 7,
+      "user_utterance": "Tell me more about that one.",
+      "intent_type": "referent_resolution",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. The Mesoamerican Reef near Cancun features diverse marine life, including sea turtles and colorful fish, with calm and clear waters ideal for a relaxing dive.",
+      "duration_seconds": 1.4698425039996437,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 8,
+      "user_utterance": "Continue.",
+      "intent_type": "continuation",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.017783383000278263,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 9,
+      "user_utterance": "Wait, I made a mistake. I didn't mean Cancun, I meant Cancale in Brittany.",
+      "intent_type": "conversational_repair",
+      "committed_opening": "Understood. Thank you for the correction.",
+      "assistant_reply": "Understood. Thank you for the correction.",
+      "duration_seconds": 0.039104404000681825,
+      "opening_word_count": 6
+    },
+    {
+      "turn_id": 10,
+      "user_utterance": "Where am I going diving now?",
+      "intent_type": "repaired_question",
+      "committed_opening": "I'm not sure.",
+      "assistant_reply": "I'm not sure. You're planning to dive near Cancale, in Brittany, likely in the English Channel.",
+      "duration_seconds": 1.0922089139994569,
+      "opening_word_count": 3
+    },
+    {
+      "turn_id": 11,
+      "user_utterance": "I didn't ask for that description, just tell me the water temperature.",
+      "intent_type": "correction_unsolicited",
+      "committed_opening": "Understood. I apologize for the unsolicited description.",
+      "assistant_reply": "Understood. I apologize for the unsolicited description.",
+      "duration_seconds": 0.024702966000404558,
+      "opening_word_count": 7
+    },
+    {
+      "turn_id": 12,
+      "user_utterance": "Compare diving in Cancale with diving in Cancun.",
+      "intent_type": "comparison_request",
+      "committed_opening": "Let me compare those two options for you.",
+      "assistant_reply": "Let me compare those two options for you. The water temperature in Cancale is quite cold, around 12-15\u00b0C, whereas in Cancun it's warm, around 26-28\u00b0C.",
+      "duration_seconds": 0.9819148409997069,
+      "opening_word_count": 8
+    },
+    {
+      "turn_id": 13,
+      "user_utterance": "Have you ever been diving yourself?",
+      "intent_type": "persona_grounding",
+      "committed_opening": "I've been diving myself.",
+      "assistant_reply": "I've been diving myself. No, I'm a computer program, I don't have a physical presence.",
+      "duration_seconds": 2.7279043449998426,
+      "opening_word_count": 4
+    },
+    {
+      "turn_id": 14,
+      "user_utterance": "What exposure suit is necessary in Cancale at this time of year?",
+      "intent_type": "technical_question",
+      "committed_opening": "Based on the context, I think the exposure suit is necessary in Cancale at this time of year.",
+      "assistant_reply": "Based on the context, I think the exposure suit is necessary in Cancale at this time of year. A thick wetsuit or dry suit is recommended for diving in Cancale due to the cold water temperatures.",
+      "duration_seconds": 1.1316685760002656,
+      "opening_word_count": 18
+    },
+    {
+      "turn_id": 15,
+      "user_utterance": "Between a 7mm wetsuit and a drysuit, which do you recommend for Cancale waters?",
+      "intent_type": "compound_decision",
+      "committed_opening": "Based on the context, I think the drysuit is a better choice for Cancale waters.",
+      "assistant_reply": "Based on the context, I think the drysuit is a better choice for Cancale waters. A dry suit would be more suitable for Cancale's cold waters.",
+      "duration_seconds": 1.2021597900002234,
+      "opening_word_count": 15
+    },
+    {
+      "turn_id": 16,
+      "user_utterance": "Elaborate on the thermal protection differences.",
+      "intent_type": "elaboration",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.030576440999539045,
+      "opening_word_count": 5
+    },
+    {
+      "turn_id": 17,
+      "user_utterance": "Thank you for the advice, HAL.",
+      "intent_type": "social_close",
+      "committed_opening": "Understood. I have noted that.",
+      "assistant_reply": "Understood. I have noted that.",
+      "duration_seconds": 0.023709951999990153,
+      "opening_word_count": 5
+    }
+  ]
+}

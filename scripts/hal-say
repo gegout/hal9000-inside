@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Play local HAL Piper speech or silently render a list of cues as numbered WAVs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+venv = root / ".venv"
+if Path(sys.prefix) != venv:
+    os.execv(venv / "bin/python", [str(venv / "bin/python"), __file__, *sys.argv[1:]])
+sys.path.insert(0, str(root))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("text", nargs="*")
+    parser.add_argument("--render-dir", type=Path, help="Read a JSON array from stdin and write 00.wav, 01.wav, ... into this directory.")
+    args = parser.parse_args()
+    if args.render_dir is None:
+        lines = [" ".join(args.text) if args.text else sys.stdin.read()]
+    else:
+        if args.text:
+            parser.error("--render-dir takes cue text on stdin")
+        lines = json.load(sys.stdin)
+    if not isinstance(lines, list) or not lines or not all(isinstance(line, str) and line.strip() for line in lines):
+        parser.error("expected nonempty speech text")
+
+    from hal9000_inside.tts.hal_piper import HalPiperTTS
+    os.umask(0o077)
+    tts = HalPiperTTS()
+    tts.load()
+    for index, line in enumerate(lines):
+        audio = tts.synthesize_wav_bytes(line)
+        if not audio:
+            parser.error("cue contains no speakable text")
+        if args.render_dir is not None:
+            path = args.render_dir / f"{index:02}.wav"
+            with path.open("xb") as f:
+                f.write(audio)
+        else:
+            with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+                f.write(audio)
+                f.flush()
+                subprocess.run(["pw-play", f.name], check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -53,13 +53,32 @@ class DreamsView(Gtk.Box):
         self.cards_box.set_visible(False)
         self.content_box.append(self.cards_box)
 
-    def add_sleep_session(self, session: Dict[str, Any]) -> None:
-        """Add a completed sleep cycle record."""
+    def add_sleep_session(self, session: Any) -> None:
+        """Add a completed sleep cycle record or dream topic string."""
         self.empty_page.set_visible(False)
         self.cards_box.set_visible(True)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         card.add_css_class("hal-dream-card")
+
+        if isinstance(session, str):
+            # Formatted dream string
+            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            icon = Gtk.Image.new_from_icon_name("weather-clear-night-symbolic")
+            icon.set_pixel_size(14)
+            header.append(icon)
+
+            lbl_title = Gtk.Label()
+            lbl_title.set_markup("<b>DREAM SYNTHESIS</b>")
+            lbl_title.set_xalign(0.0)
+            lbl_title.set_hexpand(True)
+            header.append(lbl_title)
+            card.append(header)
+
+            lbl_dream = Gtk.Label(label=session, wrap=True, xalign=0.0, selectable=True)
+            card.append(lbl_dream)
+            self.cards_box.append(card)
+            return
 
         ts = session.get("ts", time.time())
         time_str = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")

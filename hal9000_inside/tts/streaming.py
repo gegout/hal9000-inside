@@ -527,6 +527,9 @@ class SentenceClauseStreamSegmenter:
     - Splits long sentences at safe clause boundaries (`; `, ` — `, ` – `, `: `, or `, `)
       once the current clause reaches `clause_min_words` (default 12) or `clause_min_chars` (default 75)
       and at least `clause_lookahead_words` (default 2) follow.
+    - Low-latency mode for the first segment: permits safe clause boundary splitting earlier
+      (e.g. at 5 words / 32 chars) so opening clauses ("Certainly, Dave.", "To answer your question,")
+      synthesize and start playing within <1.5s rather than waiting for an entire long sentence.
     """
 
     def __init__(
@@ -534,10 +537,15 @@ class SentenceClauseStreamSegmenter:
         clause_min_words: int = 12,
         clause_min_chars: int = 75,
         clause_lookahead_words: int = 2,
+        first_clause_min_words: int = 5,
+        first_clause_min_chars: int = 32,
     ) -> None:
         self.clause_min_words = clause_min_words
         self.clause_min_chars = clause_min_chars
         self.clause_lookahead_words = clause_lookahead_words
+        self.first_clause_min_words = first_clause_min_words
+        self.first_clause_min_chars = first_clause_min_chars
+        self._emitted_any: bool = False
         self._sanitizer = StreamingTokenSanitizer()
         self._buf = ""
 
@@ -634,10 +642,14 @@ class SentenceClauseStreamSegmenter:
 
     def _find_clause_split(self, text: str) -> Optional[int]:
         """Find a safe clause boundary for long sentences that have not yet hit a period."""
+        # For the opening clause of a turn, use lower threshold so Piper TTS synthesis starts immediately
+        eff_min_words = self.first_clause_min_words if not self._emitted_any else self.clause_min_words
+        eff_min_chars = self.first_clause_min_chars if not self._emitted_any else self.clause_min_chars
+
         # Prefer strong clause delimiters first (';', '—', '–', ':'), then ', '
         for pattern, min_words, min_chars in (
-            (re.compile(r"(?:;\s+|\s+[—–]\s+|:\s+)"), max(7, self.clause_min_words - 4), max(45, self.clause_min_chars - 25)),
-            (re.compile(r",\s+"), self.clause_min_words, self.clause_min_chars),
+            (re.compile(r"(?:;\s+|\s+[—–]\s+|:\s+)"), max(4 if not self._emitted_any else 7, eff_min_words - 2), max(22 if not self._emitted_any else 45, eff_min_chars - 12)),
+            (re.compile(r",\s+"), eff_min_words, eff_min_chars),
         ):
             for match in pattern.finditer(text):
                 cut_idx = match.end()
@@ -688,6 +700,7 @@ class SentenceClauseStreamSegmenter:
                         self._buf = self._buf[end_idx + 1 :].lstrip()
                         cleaned = self._clean_segment(raw_seg)
                         if cleaned:
+                            self._emitted_any = True
                             segments.append(cleaned)
                         split_found = True
                         break
@@ -697,13 +710,16 @@ class SentenceClauseStreamSegmenter:
                 continue
 
             # No terminal sentence boundary yet -> check if buffer is long enough for a safe clause split
-            if len(self._buf) >= self.clause_min_chars or len(self._buf.split()) >= self.clause_min_words + self.clause_lookahead_words:
+            eff_min_chars = self.first_clause_min_chars if not self._emitted_any else self.clause_min_chars
+            eff_min_words = self.first_clause_min_words if not self._emitted_any else self.clause_min_words
+            if len(self._buf) >= eff_min_chars or len(self._buf.split()) >= eff_min_words + self.clause_lookahead_words:
                 clause_cut = self._find_clause_split(self._buf)
                 if clause_cut is not None:
                     raw_seg = self._buf[: clause_cut + 1].strip()
                     self._buf = self._buf[clause_cut + 1 :].lstrip()
                     cleaned = self._clean_segment(raw_seg)
                     if cleaned:
+                        self._emitted_any = True
                         segments.append(cleaned)
                     continue
 
@@ -715,6 +731,7 @@ class SentenceClauseStreamSegmenter:
                         raw_rem = raw_rem.rstrip(",;:- ") + "."
                     cleaned = self._clean_segment(raw_rem)
                     if cleaned:
+                        self._emitted_any = True
                         segments.append(cleaned)
                 break
 

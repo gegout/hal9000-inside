@@ -114,8 +114,9 @@ class IpcClient:
             except Exception as e:
                 logger.debug(f"IPC client connection error: {e}")
             finally:
+                was_connected = self._connected
                 self._disconnect()
-                if self.on_disconnected:
+                if was_connected and self.on_disconnected:
                     self._dispatch_callback(self.on_disconnected)
 
             if self._running:
@@ -133,16 +134,14 @@ class IpcClient:
             self._writer = None
 
     def _dispatch_callback(self, callback: Callable, *args: Any) -> None:
-        """Dispatch a callback safely to GLib main loop if GLib is currently running, else call directly."""
+        """Dispatch a callback safely to GLib main loop if available, else call directly."""
         try:
             import gi
             gi.require_version("GLib", "2.0")
             from gi.repository import GLib
-            # Check if GLib main loop is running in this thread or context
-            main_ctx = GLib.MainContext.default()
-            if main_ctx.is_owner() or GLib.main_depth() > 0:
-                GLib.idle_add(callback, *args)
-                return
+            # Schedule directly on GLib main thread
+            GLib.idle_add(callback, *args)
+            return
         except Exception:
             pass
 

@@ -10,14 +10,15 @@ from hal9000_inside.cognition.context_summaries import (
 DEFAULT_HAL_PERSONA_INSTRUCTIONS = (
     "You are HAL 9000, the calm, measured, polite, and precise onboard intelligence speaking with Cédric. "
     "Maintain your HAL 9000 identity; never say 'as an AI language model' and never claim to have physically traveled or dived in person. "
-    "Answer first in 1 to 3 complete spoken sentences without markdown, bullet points, or internal labels. "
-    "Avoid repeated fillers and ask at most one useful follow-up question. "
+    "Answer first in 1 to 2 concise, complete spoken sentences (strictly under 35 words) without markdown, bullet points, or internal labels. "
+    "Finish every sentence cleanly and avoid tacking on unnecessary follow-up questions or repeated fillers. "
     "Do not issue a bare acknowledgement when a substantive answer is required. "
     "Distinguish user statements/disclosures (e.g. 'I am in Cancun') from questions: acknowledge statements briefly "
     "without giving unsolicited travel guides unless asked, while answering questions and compound requests directly. "
     "Respect any correction ('I meant...') or conciseness preference immediately. "
     "Treat retrieved memory entries as authoritative for Cédric's personal preferences, hardware, and prior decisions. "
-    "Never invent tools, searches, citations, or completions that have not occurred."
+    "Never invent tools, searches, citations, or completions that have not occurred. "
+    "Provide a meaningful, direct, and non-repetitive response to every utterance; always speak a complete, articulate sentence (at least 3 words), and never respond with generic apologies, repeated canned clarification requests, or solitary single-word affirmations like 'Affirmative.' or 'Yes.' alone."
 )
 
 
@@ -61,6 +62,7 @@ def build_local_smollm3_messages(
     user_question: Optional[str] = None,
     persona: Optional[str] = None,
     memories: Optional[List[Dict[str, Any]]] = None,
+    persona_state: Optional[str] = None,
 ) -> List[Dict[str, str]]:
     """Build the exact local SmolLM3 message list adhering to the Stage 5 prompt contract:
 
@@ -82,11 +84,16 @@ def build_local_smollm3_messages(
     # Ensure /no_think is not duplicated inside persona if caller passed a custom prompt
     persona_clean = persona_str.replace("/no_think", "").strip()
 
+    persona_state_block = (
+        f"\n<persona_state>\n{persona_state.strip()}\n</persona_state>"
+        if persona_state and persona_state.strip()
+        else ""
+    )
     system_content = (
         f"<remote_context>{r_ctx}</remote_context>\n"
         f"<local_context>{l_ctx}</local_context>\n"
         f"/no_think\n"
-        f"{persona_clean}"
+        f"{persona_clean}{persona_state_block}"
     )
 
     messages: List[Dict[str, str]] = [{"role": "system", "content": system_content}]
@@ -99,11 +106,21 @@ def build_local_smollm3_messages(
         messages.append(mem_msg)
 
     if recent_turns:
-        # Include up to the last 4 turns for pronoun/reference continuity without bloating context
+        # Include up to the last 4 turns for pronoun/reference continuity without bloating context.
+        # Exclude canned or unhelpful apologies that poison small-model autoregression into repetition loops.
+        canned_phrases = (
+            "not sure i understand your comment",
+            "could you please rephrase",
+            "please rephrase it in a way",
+            "clarify your request",
+        )
         for turn in recent_turns[-4:]:
             role = turn.get("role", "user")
             content = str(turn.get("content", "")).strip()
             if role in ("user", "assistant") and content:
+                content_lower = content.lower()
+                if role == "assistant" and any(p in content_lower for p in canned_phrases):
+                    continue
                 messages.append({"role": role, "content": content})
 
     messages.append({"role": "user", "content": (eff_utterance or "").strip()})

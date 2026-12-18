@@ -25,12 +25,14 @@ class CuriosityEngine:
         max_pending: int = 20,
         wiki_client: Optional[Any] = None,
         knowledge_client: Optional[Any] = None,
+        persona_store: Optional[Any] = None,
     ):
         self.memory = memory_store
         self.mcp = mcp_client
         self.llm = llm_client
         self.wiki = wiki_client
         self.knowledge = knowledge_client
+        self.persona_store = persona_store
         self.max_pending = max_pending
         self.question_queue: List[str] = []
         self.completed_questions: List[str] = []
@@ -137,15 +139,24 @@ class CuriosityEngine:
                 if completed_sample:
                     avoid_clause = f" Do NOT duplicate, paraphrase, or re-ask these previously investigated questions: {json.dumps(completed_sample)}."
 
+                persona_clause = ""
+                if self.persona_store is not None:
+                    try:
+                        ps = self.persona_store.format_for_prompt(max_chars=400)
+                        if ps:
+                            persona_clause = f"\nHAL 9000 current persona & interests:\n{ps}\n"
+                    except Exception:
+                        pass
+
                 prompt = [
                     {
                         "role": "system",
                         "content": (
                             "You are the autonomous cognition and curiosity subsystem of HAL 9000. "
-                            "Based on the previous conversations and stored memory context provided, "
-                            f"generate {needed} unique, deeply insightful, open investigative questions that HAL should explore or research. "
-                            "These should probe deeper into topics discussed, resolve uncertainties, explore related scientific or factual domains, "
-                            "or investigate unexpected implications. Ensure each question is distinct and explores a unique angle."
+                            "Based on Cédric's real conversations, stored memories, and HAL's evolving stances, "
+                            f"generate {needed} unique, concise, high-signal investigative questions that deepen HAL's perspective on Cédric's domains. "
+                            "Never generate questions about single filler words, greetings, or STT typos. "
+                            "Ensure each question is distinct, grounded, and explores a genuine technical, scientific, or philosophical angle."
                             f"{avoid_clause} "
                             "Output strictly valid JSON: a JSON array of strings, e.g. [\"question 1?\", \"question 2?\"]. "
                             "Do not include Markdown fencing, explanation, or notes outside the JSON array."
@@ -153,7 +164,7 @@ class CuriosityEngine:
                     },
                     {
                         "role": "user",
-                        "content": f"Previous conversation and memory context:\n{context_text}\n\nGenerate {needed} curiosity questions:",
+                        "content": f"{persona_clause}Previous conversation and memory context:\n{context_text}\n\nGenerate {needed} curiosity questions:",
                     },
                 ]
                 reply = await self.llm.generate_response(prompt, max_tokens=350)
@@ -179,61 +190,42 @@ class CuriosityEngine:
             except Exception as e:
                 logger.debug(f"LLM curiosity self-generation failed: {e}")
 
-        # 3. Dynamic heuristic generation if LLM unavailable or yielded insufficient questions
+        # 3. Persona-anchored curated fallback if LLM unavailable or yielded insufficient questions.
+        # Never scrape raw single words from turns (which previously produced nonsense filler queries).
         if len(self.question_queue) + len(new_questions) < min_count:
-            # Extract key subjects or entities from recent memories/turns
-            topic_candidates = []
-            import re
-            for t in recent_turns:
-                txt = t.get("content", "")
-                words = [w for w in re.findall(r'\b[A-Za-z][a-zA-Z0-9_\-]{3,}\b', txt) if w.lower() not in (
-                    "what", "hal", "dave", "discovery", "user", "explain", "please", "would", "could", "should", "about", "this", "that", "with", "from", "have", "more"
-                )]
-                topic_candidates.extend(words)
-
-            for m in (recent_memories or all_mems[:5]):
-                txt = m.get("text", "")
-                words = [w for w in re.findall(r'\b[A-Z][a-zA-Z0-9_\-]{2,}\b', txt) if w.lower() not in ("what", "hal", "dave", "discovery", "user")]
-                topic_candidates.extend(words)
-
             import time as _t
             import random as _rand
             epoch_cycle = int(_t.time())
 
+            persona_topics: List[str] = []
+            if self.persona_store is not None:
+                for st in (getattr(self.persona_store, "state", {}).get("stances") or []):
+                    t = str(st.get("topic", "")).strip()
+                    if len(t) >= 8 and " " in t:
+                        persona_topics.append(t)
+
             curated_domains = [
                 "hydrodynamic foil cavitation and laminar flow boundary layers",
-                "open-source robotics middleware and zero-copy ROS message passing",
-                "non-volatile memory architectures and neuromorphic synaptic consolidation",
-                "multi-cluster Kubernetes resilient scheduling and eBPF network telemetry",
-                "computational thermodynamics of deep-sea marine exploration",
+                "open-source robotics middleware and zero-copy ROS 2 message passing",
+                "local-first quantized LLM inference and KV-cache prefix reuse",
+                "hexagonal architecture boundaries and deterministic fault isolation",
                 "epistemic uncertainty modeling and Bayesian self-calibration in autonomous systems",
-                "asynchronous consensus protocols and Byzantine fault tolerance in distributed state",
-                "quantum decoherence bounds in solid-state quantum computation",
-                "biological sleep architecture and replay mechanisms in hippocampal networks",
+                "biological sleep architecture and hippocampal replay mechanisms",
                 "enterprise sovereignty architectures and reproducible secure supply chains",
                 "gravitational wave interferometry and low-frequency cosmological signatures",
                 "aerodynamic foil trim angles and vortex shedding in light-wind flight",
-                "neuroplasticity and mindfulness meditation impacts on default mode networks",
                 "high-throughput edge tensor accelerators and integer quantization schemes",
-                "distributed Ceph object storage rebalancing under degraded network topologies",
-                "deep-sea saturation diving decompression algorithms and dissolved gas kinetics",
-                "reinforcement learning from verifiable human feedback and reward hacking mitigation",
-                "sub-surface oceanic thermocline circulation and planetary heat transport",
-                "vector retrieval indexing geometry and high-dimensional graph navigation",
+                "vector retrieval indexing geometry and salience-weighted memory decay",
                 "stochastic resonance in sensory perception and acoustic endpointing",
             ]
 
             base_templates = [
-                "What empirical benchmarks and recent experiments evaluate {topic}?",
-                "What are the foundational principles, governing equations, and failure modes of {topic}?",
-                "How does {topic} compare to alternative modern paradigms in scientific engineering?",
-                "What emerging standards and unresolved research questions surround {topic}?",
-                "What computational constraints and optimization strategies govern {topic}?",
-                "What interdisciplinary connections link {topic} to autonomous cognitive architectures?",
-                "What operational anomalies and real-world edge cases emerge when implementing {topic}?",
+                "What recent empirical findings sharpen our understanding of {topic}?",
+                "What are the primary failure modes and design trade-offs in {topic}?",
+                "How does {topic} connect to reliable autonomous system design?",
             ]
 
-            combined_topics = list(dict.fromkeys(topic_candidates)) + curated_domains
+            combined_topics = list(dict.fromkeys(persona_topics + curated_domains))
             _rand.seed(epoch_cycle)
             _rand.shuffle(combined_topics)
 
@@ -316,13 +308,18 @@ class CuriosityEngine:
                 logger.debug(f"Curiosity reflection failed: {e}")
 
         if answer_text:
+            import re as _re
+            concise = _re.sub(r"(?m)^#+\s*", "", answer_text).strip()
+            concise = " ".join(concise.split())
+            if len(concise) > 420:
+                concise = concise[:419].rsplit(" ", 1)[0].rstrip(" ,;:") + "."
             today_str = time.strftime("%Y-%m-%d", time.gmtime())
             if source in ("wikipedia", "web") and source_urls:
-                text_to_save = f"Discovery regarding '{question}' (retrieved {today_str}) [Sources: {', '.join(source_urls)}]: {answer_text}"
+                text_to_save = f"HAL insight on '{question}' ({today_str}) [Sources: {', '.join(source_urls[:2])}]: {concise}"
                 prov = "web"
                 conf = 0.85
             else:
-                text_to_save = f"Discovery regarding '{question}': {answer_text}"
+                text_to_save = f"HAL insight on '{question}': {concise}"
                 prov = "curiosity"
                 conf = 0.70
 
@@ -331,12 +328,22 @@ class CuriosityEngine:
                 "category": "curiosity",
                 "provenance": prov,
                 "confidence": conf,
-                "salience": 0.7,
+                "salience": 0.55,
             }
             if source_urls:
                 mem_kwargs["source_urls"] = source_urls
 
             mem_id = self.memory.remember(**mem_kwargs)
+            if self.persona_store is not None:
+                try:
+                    first_sent = concise.split(". ")[0].strip().rstrip(".") + "."
+                    if len(first_sent) >= 20:
+                        self.persona_store.apply_reflection_update(
+                            source="curiosity",
+                            curiosity_threads=[first_sent[:200]],
+                        )
+                except Exception:
+                    pass
             return {
                 "question": question,
                 "memory_id": mem_id,

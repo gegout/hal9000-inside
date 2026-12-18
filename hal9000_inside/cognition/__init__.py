@@ -16,6 +16,7 @@ from hal9000_inside.cognition.digest import (
     UserCorrection,
 )
 from hal9000_inside.cognition.interoception import InteroceptionMonitor
+from hal9000_inside.cognition.persona import PersonaStateStore
 from hal9000_inside.cognition.prediction import PredictionEngine
 from hal9000_inside.cognition.scheduler import BackgroundJob, CognitiveScheduler
 from hal9000_inside.cognition.second_thought import (
@@ -41,6 +42,7 @@ __all__ = [
     "MAX_CONTEXT_TOKENS",
     "MIN_REMOTE_CADENCE_S",
     "PendingTurnAssessment",
+    "PersonaStateStore",
     "PredictionEngine",
     "RemoteCallGate",
     "SecondThoughtController",

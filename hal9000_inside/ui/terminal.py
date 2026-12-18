@@ -82,6 +82,8 @@ class TerminalUI:
         self._explicit_no_color = no_color
         self._explicit_columns = terminal_columns
         self._write_delay_seconds = max(0.0, float(write_delay_seconds))
+        self.on_state_change: Optional[Callable[[str, str], None]] = None
+        self.on_dialogue: Optional[Callable[[str, str], None]] = None
 
         # Single terminal output owner lock
         self._io_lock = threading.RLock()
@@ -614,27 +616,45 @@ class TerminalUI:
             if self._use_cursor_codes():
                 self._redraw_live_line_locked()
 
+        if self.on_state_change is not None:
+            try:
+                self.on_state_change(self.current_state, detail)
+            except Exception:
+                pass
+
     def show_committed_user(self, text: str):
         """Finalize user utterance on a permanent clean line above the live status line."""
+        clean_text = sanitize_terminal_text(text.strip())
         with self._io_lock:
             use_color = self._use_color()
             c_bold = BOLD if use_color else ""
             c_white = WHITE if use_color else ""
             c_reset = RESET if use_color else ""
             icon = self.STATUS_ICONS["VOICE_DETECTED"]
-            clean_text = sanitize_terminal_text(text.strip())
             self._write_committed_block_locked(f"{icon} {c_bold}{c_white}User:{c_reset} {clean_text}\n")
+
+        if self.on_dialogue is not None:
+            try:
+                self.on_dialogue("user", clean_text)
+            except Exception:
+                pass
 
     def show_hal_reply(self, text: str):
         """Display HAL response cleanly on a committed line above the live status line."""
+        clean_text = sanitize_terminal_text(text.strip())
         with self._io_lock:
             use_color = self._use_color()
             c_bold = BOLD if use_color else ""
             c_red = RED if use_color else ""
             c_reset = RESET if use_color else ""
             icon = self.STATUS_ICONS["RESPONDING"]
-            clean_text = sanitize_terminal_text(text.strip())
             self._write_committed_block_locked(f"{icon} {c_bold}{c_red}HAL 9000:{c_reset} {clean_text}\n")
+
+        if self.on_dialogue is not None:
+            try:
+                self.on_dialogue("assistant", clean_text)
+            except Exception:
+                pass
 
     def show_progress(self, step: int, total_steps: int, description: str = ""):
         """Render a single-line loading progress bar during initialization without text."""
