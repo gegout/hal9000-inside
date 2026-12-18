@@ -1,0 +1,112 @@
+/* HAL 9000 Inside — Native GNOME Top-Bar Indicator Stylesheet
+ * Compact (<160 logical px), HiDPI-safe, light/dark theme compatible.
+ */
+
+.hal-panel-button {
+  -natural-hpadding: 3px;
+  -minimum-hpadding: 2px;
+}
+
+.hal-panel-pill {
+  spacing: 5px;
+  padding: 0 6px;
+  margin: 2px 0;
+  border-radius: 99px;
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+.hal-panel-pill:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.hal-panel-icon {
+  icon-size: 14px;
+  padding: 0;
+  margin: 0;
+}
+
+.hal-panel-lens {
+  icon-size: 16px;
+  padding: 0;
+  margin: 0;
+}
+
+.hal-panel-icon-dim {
+  opacity: 0.45;
+}
+
+.hal-panel-icon-sleep-active {
+  color: #f5c211;
+}
+
+/* Miniature 5-bar dynamic VU meter (~18px total width) */
+.hal-vu-box {
+  spacing: 2px;
+  padding: 0 1px;
+}
+
+.hal-vu-bar {
+  width: 2px;
+  border-radius: 1px;
+  background-color: rgba(160, 165, 175, 0.35);
+}
+
+.hal-vu-bar-1 { height: 4px; }
+.hal-vu-bar-2 { height: 6px; }
+.hal-vu-bar-3 { height: 8px; }
+.hal-vu-bar-4 { height: 10px; }
+.hal-vu-bar-5 { height: 12px; }
+
+.hal-vu-bar-active {
+  background-color: #f6f7f9;
+}
+
+.hal-vu-bar-speech {
+  background-color: #e95420;
+}
+
+/* Quick-control popup menu header */
+.hal-menu-header {
+  spacing: 12px;
+  padding: 6px 14px 8px 14px;
+}
+
+.hal-menu-lens {
+  icon-size: 40px;
+}
+
+.hal-menu-title {
+  font-size: 14pt;
+  font-weight: 700;
+}
+
+.hal-menu-status-row {
+  spacing: 6px;
+}
+
+.hal-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background-color: #77767b;
+}
+
+.hal-dot-green { background-color: #2ec27e; }
+.hal-dot-amber { background-color: #f5c211; }
+.hal-dot-red   { background-color: #e01b24; }
+.hal-dot-grey  { background-color: #77767b; }
+
+.hal-menu-status-label {
+  font-size: 10pt;
+  opacity: 0.85;
+}
+
+.hal-menu-health-value {
+  font-size: 9.5pt;
+  opacity: 0.9;
+}
+
+.hal-menu-sub-detail {
+  font-size: 9pt;
+  opacity: 0.8;
+}

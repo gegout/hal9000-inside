@@ -29,8 +29,11 @@ class MessageType(str, enum.Enum):
     CMD_TOGGLE_PTT = "CMD_TOGGLE_PTT"
     CMD_RENEW_PTT_LEASE = "CMD_RENEW_PTT_LEASE"
     CMD_SET_MUTE = "CMD_SET_MUTE"
+    CMD_SET_ENABLED = "CMD_SET_ENABLED"
+    CMD_SET_MIC_ENABLED = "CMD_SET_MIC_ENABLED"
     CMD_ENTER_SLEEP = "CMD_ENTER_SLEEP"
     CMD_WAKE_UP = "CMD_WAKE_UP"
+    CMD_OPEN_SETTINGS = "CMD_OPEN_SETTINGS"
     CMD_INJECT_UTTERANCE = "CMD_INJECT_UTTERANCE"
     CMD_GET_CONFIG = "CMD_GET_CONFIG"
     CMD_APPLY_CONFIG = "CMD_APPLY_CONFIG"
@@ -39,8 +42,10 @@ class MessageType(str, enum.Enum):
 
     # Events (Server -> Client)
     EVT_STATUS = "EVT_STATUS"
+    EVT_HEALTH = "EVT_HEALTH"
     EVT_MOOD = "EVT_MOOD"
     EVT_AMPLITUDE = "EVT_AMPLITUDE"
+    EVT_AUDIO_METER = "EVT_AUDIO_METER"
     EVT_DIALOGUE = "EVT_DIALOGUE"
     EVT_MIND = "EVT_MIND"
     EVT_DREAM = "EVT_DREAM"
@@ -61,6 +66,15 @@ def get_default_ipc_socket_path() -> Path:
     except Exception:
         pass
     return base_dir / "hal9000.sock"
+
+
+def get_default_panel_ipc_socket_path() -> Path:
+    """Resolve telemetry-only Unix domain socket path for desktop panel integrations.
+
+    Only status, health, desktop display preferences, and normalized mic VU meter
+    events are transmitted over this socket — never credentials, dialogue, or memories.
+    """
+    return get_default_ipc_socket_path().with_name("hal9000-panel.sock")
 
 
 class IpcMessage:

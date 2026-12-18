@@ -1,0 +1,8 @@
+{
+  "uuid": "hal9000@canonical.com",
+  "name": "HAL 9000 Top-Bar Indicator",
+  "description": "Native GNOME top-bar indicator, live 5-bar voice VU meter, health status, and quick-control menu for HAL 9000 Inside.",
+  "version": 1,
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "url": "https://github.com/cgegout/hal9000-inside"
+}

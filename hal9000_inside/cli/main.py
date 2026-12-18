@@ -24,17 +24,28 @@ def cmd_doctor(args):
     cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
     cfg_files = cfg.get("files", {})
     cfg_env = cfg.get("environment", {})
+    cfg_llm = cfg.get("engine", {}).get("llm", {})
 
-    # 1. OpenRouter API Key
-    from hal9000_inside.llm import LLMClient, load_openrouter_api_key
-    custom_key_path = os.path.expanduser(cfg_files.get("openrouter_config_path", "~/.openrouter.config"))
-    key = load_openrouter_api_key(custom_path=custom_key_path) if "custom_path" in load_openrouter_api_key.__code__.co_varnames else load_openrouter_api_key()
-    if key and key.startswith("sk-or-"):
-        redacted = key[:8] + "..." + key[-4:]
-        print(f"  [PASS] OpenRouter API Key configured: {redacted}")
+    # 1. Remote LLM API Key (Gemini API or OpenRouter)
+    from hal9000_inside.llm.client import load_gemini_api_key, load_openrouter_api_key
+    remote_url = str(cfg_llm.get("remote_base_url", ""))
+    if "generativelanguage.googleapis.com" in remote_url.lower():
+        gkey = load_gemini_api_key()
+        if gkey and len(gkey) > 10:
+            redacted = gkey[:6] + "..." + gkey[-4:]
+            print(f"  [PASS] Gemini API Key configured: {redacted} (model={cfg_llm.get('remote_model', 'gemini-4-neon')})")
+        else:
+            print("  [FAIL] Gemini API Key (GEMINI_API_KEY) not found.")
+            issues += 1
     else:
-        print("  [FAIL] OpenRouter API Key not found or invalid.")
-        issues += 1
+        custom_key_path = os.path.expanduser(cfg_files.get("openrouter_config_path", "~/.openrouter.config"))
+        key = load_openrouter_api_key(custom_path=custom_key_path) if "custom_path" in load_openrouter_api_key.__code__.co_varnames else load_openrouter_api_key()
+        if key and key.startswith("sk-or-"):
+            redacted = key[:8] + "..." + key[-4:]
+            print(f"  [PASS] OpenRouter API Key configured: {redacted}")
+        else:
+            print("  [FAIL] OpenRouter API Key not found or invalid.")
+            issues += 1
 
     # 2. HAL 9000 Voice Model Checksums
     from hal9000_inside.tts import (
@@ -115,16 +126,19 @@ def cmd_doctor(args):
     else:
         print("  [INFO] Intel GPU: None detected")
 
-    # 7. SmolLM3 Local Inference Service & Runtime
-    # First check if external smollm3 snap or endpoint is running
+    # 7. Local OpenAI-Compatible Inference Service & Runtime
+    # First check if configured external local endpoint is running
     import urllib.request
+    from hal9000_inside.llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL
+    local_base_url = cfg_llm.get("local_base_url", DEFAULT_LOCAL_ENDPOINT).rstrip("/")
+    local_model_id = cfg_llm.get("local_model", DEFAULT_LOCAL_MODEL)
     snap_endpoint_active = False
     try:
-        req = urllib.request.Request("http://127.0.0.1:8366/v1/models", headers={"User-Agent": "hal9000-doctor"})
+        req = urllib.request.Request(f"{local_base_url}/models", headers={"User-Agent": "hal9000-doctor"})
         with urllib.request.urlopen(req, timeout=1.0) as resp:
             if resp.status == 200:
                 snap_endpoint_active = True
-                print("  [PASS] SmolLM3 inference service active: http://127.0.0.1:8366/v1 (smollm3 snap)")
+                print(f"  [PASS] Local inference service active: {local_base_url} (model={local_model_id})")
     except Exception:
         pass
 
@@ -212,6 +226,8 @@ def cmd_gui(args):
     gui_args = []
     if getattr(args, "toggle", False):
         gui_args.append("--toggle")
+    if getattr(args, "open_settings", False):
+        gui_args.append("--open-settings")
 
     if has_gi:
         from hal9000_inside.gui.app import main as gui_main
@@ -343,6 +359,7 @@ def cmd_run(args):
             local_engine=getattr(args, "local_engine", None),
             brain_view=getattr(args, "brain_view", None),
             brain_log=getattr(args, "brain_log", None),
+            startup_mode=getattr(args, "startup_mode", None),
             config=cfg,
         )
     except RuntimeError as e:
@@ -453,6 +470,7 @@ def cmd_runlocal(args):
             local_engine=getattr(args, "local_engine", None),
             brain_view=getattr(args, "brain_view", None),
             brain_log=getattr(args, "brain_log", None),
+            startup_mode=getattr(args, "startup_mode", None),
             config=cfg,
         )
     except (FileNotFoundError, RuntimeError) as e:
@@ -622,11 +640,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     run_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
     run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. google/gemini-2.5-flash-lite)")
-    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://127.0.0.1:8366/v1)")
+    run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://localhost:8336/v1)")
     run_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000")
     run_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     run_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
     run_parser.add_argument("--sleep-after", type=float, default=2.0, help="Auto-enter sleep mode after specified minutes of silence (default: 2.0 minutes)")
+    run_parser.add_argument("--startup-mode", choices=["active", "sleeping", "disabled"], default=None, help="Initial operating state at launch: active, sleeping, or disabled")
     run_parser.add_argument("--remote-deadline", type=float, default=8.0, help="Remote request deadline in seconds before local fallback (default: 8.0s)")
 
     # GPU options for run
@@ -643,8 +662,8 @@ def build_parser() -> argparse.ArgumentParser:
     runlocal_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
     runlocal_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
     runlocal_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
-    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://127.0.0.1:8366/v1)")
-    runlocal_parser.add_argument("--model", help="Local model ID (default: smollm3-3b)")
+    runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://localhost:8336/v1)")
+    runlocal_parser.add_argument("--model", help="Local model ID (default: gemma4-e4b)")
     runlocal_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000 (default: models/hal9000/system_prompt.md)")
     runlocal_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     runlocal_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
@@ -664,6 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     # gui parser
     gui_parser = subparsers.add_parser("gui", help="Open or toggle the HAL 9000 desktop instrument interface")
     gui_parser.add_argument("--toggle", "-t", action="store_true", help="Toggle visibility of the existing GUI window")
+    gui_parser.add_argument("--open-settings", action="store_true", help="Open HAL 9000 directly to the Settings window")
 
     return parser
 

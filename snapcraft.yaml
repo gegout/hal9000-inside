@@ -1,6 +1,6 @@
 name: hal9000-inside
 base: core24
-version: '0.8.0'
+version: '0.8.1'
 summary: HAL 9000 voice assistant for Ubuntu
 description: |
   HAL 9000 Inside is a complete Ubuntu voice assistant running bundled local
@@ -17,6 +17,10 @@ apps:
     plugs:
       - audio-playback
       - audio-record
+      - desktop
+      - desktop-legacy
+      - wayland
+      - gsettings
       - network
       - network-bind
       - home

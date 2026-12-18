@@ -27,6 +27,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib
 
 from ..config import load_config, get_default_config
+from ..desktop_integration import get_gnome_extension_status
 from ..ipc.protocol import MessageType
 
 
@@ -82,6 +83,7 @@ class SettingsView(Gtk.Box):
         scrolled.set_child(self.pref_page)
 
         # Populate Setting Groups
+        self._build_desktop_integration_group()
         self._build_models_group()
         self._build_audio_group()
         self._build_dialogue_group()
@@ -98,6 +100,92 @@ class SettingsView(Gtk.Box):
 
         self.btn_apply.set_sensitive(True)
         self.btn_cancel.set_sensitive(True)
+
+    def _build_desktop_integration_group(self) -> None:
+        group = Adw.PreferencesGroup()
+        group.set_title("Desktop Integration")
+        group.set_description("GNOME top-bar indicator, login autostart, and live voice meter")
+
+        desktop_cfg = self._effective_config.get("desktop", {})
+
+        # Host GNOME extension status (read-only)
+        ext_status = get_gnome_extension_status()
+        status_row = Adw.ActionRow()
+        status_row.set_title("GNOME Shell Extension")
+        status_row.set_subtitle(ext_status.get("detail", "Unknown"))
+        group.add(status_row)
+
+        # Enable top-bar integration
+        topbar_row = Adw.SwitchRow()
+        topbar_row.set_title("Enable top-bar integration")
+        topbar_row.set_subtitle("Show HAL 9000 status and quick controls in the GNOME top bar")
+        topbar_row.set_active(bool(desktop_cfg.get("top_bar_enabled", True)))
+        topbar_row.connect("notify::active", lambda r, _p: self._mark_dirty("desktop", "top_bar_enabled", r.get_active()))
+        group.add(topbar_row)
+
+        # Start HAL automatically at login
+        autostart_row = Adw.SwitchRow()
+        autostart_row.set_title("Start HAL automatically at login")
+        autostart_row.set_subtitle("Manage ~/.config/autostart/hal9000-inside.desktop")
+        autostart_row.set_active(bool(desktop_cfg.get("autostart", False)))
+        autostart_row.connect("notify::active", lambda r, _p: self._mark_dirty("desktop", "autostart", r.get_active()))
+        group.add(autostart_row)
+
+        # Startup mode
+        mode_row = Adw.ComboRow()
+        mode_row.set_title("Startup Mode")
+        mode_row.set_subtitle("Initial HAL state when started at login")
+        startup_modes = ["active", "sleeping", "disabled"]
+        mode_row.set_model(Gtk.StringList.new(startup_modes))
+        cur_mode = str(desktop_cfg.get("startup_mode", "active"))
+        if cur_mode in startup_modes:
+            mode_row.set_selected(startup_modes.index(cur_mode))
+        mode_row.connect(
+            "notify::selected",
+            lambda r, _p: self._mark_dirty("desktop", "startup_mode", startup_modes[r.get_selected()]),
+        )
+        group.add(mode_row)
+
+        # Individual indicator visibility toggles
+        indicator_toggles = [
+            ("show_lens", "Show HAL lens", "Luminous red when enabled, dim grey when disabled"),
+            ("show_speaker", "Show speaker indicator", "Audio output mute state"),
+            ("show_microphone", "Show microphone indicator", "Audio capture state"),
+            ("show_meter", "Show voice level meter", "Miniature 5-bar dynamic VU meter"),
+            ("show_sleep", "Show sleep indicator", "Crescent moon highlighted when sleeping"),
+            ("show_health", "Show health indicator", "Overall HAL subsystem health badge"),
+        ]
+        for key, title, subtitle in indicator_toggles:
+            row = Adw.SwitchRow()
+            row.set_title(title)
+            row.set_subtitle(subtitle)
+            row.set_active(bool(desktop_cfg.get(key, True)))
+            row.connect("notify::active", lambda r, _p, k=key: self._mark_dirty("desktop", k, r.get_active()))
+            group.add(row)
+
+        # Enable/disable voice meter publishing
+        meter_en_row = Adw.SwitchRow()
+        meter_en_row.set_title("Enable voice meter telemetry")
+        meter_en_row.set_subtitle("Publish smoothed microphone RMS levels (never raw audio)")
+        meter_en_row.set_active(bool(desktop_cfg.get("meter_enabled", True)))
+        meter_en_row.connect("notify::active", lambda r, _p: self._mark_dirty("desktop", "meter_enabled", r.get_active()))
+        group.add(meter_en_row)
+
+        # Meter sensitivity
+        sens_row = Adw.EntryRow()
+        sens_row.set_title("Meter sensitivity (0.25 – 4.0)")
+        sens_row.set_text(str(desktop_cfg.get("meter_sensitivity", 1.0)))
+        sens_row.connect("changed", lambda r: self._on_float_edit(r, "desktop", "meter_sensitivity"))
+        group.add(sens_row)
+
+        # Meter refresh rate (Hz)
+        hz_row = Adw.EntryRow()
+        hz_row.set_title("Meter refresh rate (5 – 20 Hz)")
+        hz_row.set_text(str(desktop_cfg.get("meter_refresh_hz", 12)))
+        hz_row.connect("changed", lambda r: self._on_int_edit(r, "desktop", "meter_refresh_hz"))
+        group.add(hz_row)
+
+        self.pref_page.add(group)
 
     def _build_models_group(self) -> None:
         group = Adw.PreferencesGroup()
@@ -120,7 +208,7 @@ class SettingsView(Gtk.Box):
         # Local Port
         port_row = Adw.EntryRow()
         port_row.set_title("Local Port")
-        cur_port = self._effective_config.get("engine", {}).get("llm", {}).get("local_port", 8366)
+        cur_port = self._effective_config.get("engine", {}).get("llm", {}).get("local_port", 8336)
         port_row.set_text(str(cur_port))
         port_row.connect("changed", lambda r: self._on_int_edit(r, "engine.llm", "local_port"))
         group.add(port_row)
@@ -128,7 +216,7 @@ class SettingsView(Gtk.Box):
         # Remote Fallback Model
         remote_row = Adw.EntryRow()
         remote_row.set_title("Remote Model")
-        cur_remote = self._effective_config.get("engine", {}).get("llm", {}).get("remote_model", "meta-llama/llama-3.3-70b-instruct")
+        cur_remote = self._effective_config.get("engine", {}).get("llm", {}).get("remote_model", "gemini-4-neon")
         remote_row.set_text(str(cur_remote))
         remote_row.connect("changed", lambda r: self._mark_dirty("engine.llm", "remote_model", r.get_text().strip()))
         group.add(remote_row)
@@ -326,6 +414,7 @@ class SettingsView(Gtk.Box):
         if isinstance(parent, Gtk.ScrolledWindow):
             self.pref_page = Adw.PreferencesPage()
             parent.set_child(self.pref_page)
+            self._build_desktop_integration_group()
             self._build_models_group()
             self._build_audio_group()
             self._build_dialogue_group()

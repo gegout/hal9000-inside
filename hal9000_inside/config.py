@@ -47,9 +47,9 @@ enable_intel = true               # Force enable/disable Intel GPU acceleration 
 duration_minutes = 10.0           # Default duration for standalone headless sleep command (`hal9000-inside sleep`)
 
 [cli.runlocal]
-endpoint = "http://127.0.0.1:8366/v1" # Local SmolLM3 endpoint URL (smollm3 snap)
-model = "smollm3-3b"                  # Local SmolLM3 model ID
-engine = "auto"                       # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
+endpoint = "http://localhost:8336/v1" # Local OpenAI-compatible endpoint URL
+model = "gemma4-e4b"                  # Local model ID
+engine = "auto"                       # Local engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
 system_prompt = "models/hal9000/system_prompt.md" # Markdown file describing the system prompt for HAL 9000
 
 # ------------------------------------------------------------------------------
@@ -97,18 +97,19 @@ parakeet_model_dir = "~/.cache/myna/models/parakeet-tdt-0.6b-v3-int8"
 
 # Sublayer 4.1: LLM Client, Local SmolLM3 & Second-Thought Reflection
 [engine.llm]
-remote_base_url = "https://openrouter.ai/api/v1"
-remote_model = "meta-llama/llama-3.3-70b-instruct"
-remote_fallback_model = "qwen/qwen-2.5-72b-instruct"
-local_base_url = "http://127.0.0.1:8366/v1"
-local_model = "smollm3-3b"
+remote_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+remote_model = "gemini-4-neon"
+remote_fallback_model = "gemini-2.5-flash"
+local_base_url = "http://localhost:8336/v1"
+local_model = "gemma4-e4b"
 local_engine = "auto"             # "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"
-local_port = 8366
+local_port = 8336
 local_context_size = 4096
 local_parallel_slots = 1
 local_gpu_layers = 999
 remote_min_cadence_seconds = 30.0
 second_thought_grace_seconds = 2.0
+second_thought_spoken_followups = false
 retrieval_deadline_ms = 250.0
 context_summary_max_tokens = 64
 probe_interval_seconds = 15.0
@@ -122,7 +123,7 @@ piper_sample_rate = 22050         # Piper HAL 9000 native voice rate (Hz)
 vad_frame_duration_ms = 30        # Duration of each VAD frame
 vad_speech_pad_ms = 300           # Padding duration around detected speech
 vad_silence_threshold_factor = 2.0# Dynamic threshold multiplier against baseline noise floor
-vad_min_silence_duration_ms = 900 # Silence duration required to endpoint speech turn
+vad_min_silence_duration_ms = 450 # Silence duration required to endpoint speech turn
 vad_min_speech_duration_ms = 150  # Minimum speech duration to qualify as a turn
 half_duplex_cooldown_seconds = 0.6# Mute cooldown period following speech playback
 hpf_cutoff_hz = 100.0             # High-pass filter cutoff frequency in Hz (removes chassis rumble & DC)
@@ -156,7 +157,24 @@ stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 da
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
 concurrency = 4                   # Concurrency limit for simultaneous requests
-user_agent = "HAL9000-Inside/0.7.0 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
+user_agent = "HAL9000-Inside/0.8.1 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
+
+# ------------------------------------------------------------------------------
+# Layer 5: Desktop Integration (GNOME Top-Bar Extension & Autostart)
+# ------------------------------------------------------------------------------
+[desktop]
+top_bar_enabled = true            # Enable native GNOME top-bar telemetry & quick controls
+autostart = false                 # Start HAL 9000 automatically at login (XDG autostart)
+startup_mode = "active"           # Initial state at launch: "active" | "sleeping" | "disabled"
+show_lens = true                  # Show HAL lens indicator in top bar
+show_speaker = true               # Show speaker mute indicator in top bar
+show_microphone = true            # Show microphone capture indicator in top bar
+show_meter = true                 # Show 5-bar voice input VU meter in top bar
+show_sleep = true                 # Show sleep crescent indicator in top bar
+show_health = true                # Show overall health indicator in top bar
+meter_enabled = true              # Enable live microphone RMS VU meter streaming
+meter_sensitivity = 1.0           # Voice meter sensitivity multiplier (0.25 - 4.0)
+meter_refresh_hz = 12.0           # Voice meter publish cadence in Hz (5.0 - 20.0)
 """
 
 
