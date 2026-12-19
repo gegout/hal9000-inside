@@ -316,7 +316,7 @@ def test_gnome_extension_bundle_integrity():
 
     js_src = (ext_dir / "extension.js").read_text(encoding="utf-8")
     referenced_svgs = set(re.findall(r"hal-[a-z0-9-]+\.svg", js_src))
-    assert len(referenced_svgs) >= 14
+    assert len(referenced_svgs) >= 10
     for svg_name in referenced_svgs:
         svg_path = ext_dir / "icons" / svg_name
         assert svg_path.is_file(), f"Missing SVG icon: {svg_name}"

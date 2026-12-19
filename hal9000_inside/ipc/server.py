@@ -32,6 +32,7 @@ PANEL_ALLOWED_EVENTS = frozenset({
     MessageType.EVT_STATUS.value,
     MessageType.EVT_HEALTH.value,
     MessageType.EVT_AUDIO_METER.value,
+    MessageType.EVT_PLAYBACK_AMPLITUDE.value,
 })
 
 # Commands forbidden over the telemetry-only panel socket (e.g. reading raw config/keys).

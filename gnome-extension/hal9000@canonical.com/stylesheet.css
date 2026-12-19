@@ -1,71 +1,86 @@
-/* HAL 9000 Inside — Native GNOME Top-Bar Indicator Stylesheet
- * Compact (<160 logical px), HiDPI-safe, light/dark theme compatible.
+/* HAL 9000 Inside — Native Animated GNOME Top-Bar Indicator Stylesheet
+ *
+ * Faithful to the 7-state visual specification:
+ * - Native transparent GNOME panel background (no permanent capsule)
+ * - Fixed dimensions across all 7 states (~156 logical px total width)
+ * - Zero icon displacement, HiDPI / fractional scaling safe
  */
 
 .hal-panel-button {
-  -natural-hpadding: 3px;
-  -minimum-hpadding: 2px;
+  -natural-hpadding: 4px;
+  -minimum-hpadding: 4px;
 }
 
-.hal-panel-pill {
-  spacing: 5px;
-  padding: 0 6px;
-  margin: 2px 0;
-  border-radius: 99px;
-  background-color: rgba(255, 255, 255, 0.10);
+.hal-panel-bar {
+  spacing: 0px;
+  padding: 0 2px;
+  margin: 0;
+  background-color: transparent;
 }
 
-.hal-panel-pill:hover {
-  background-color: rgba(255, 255, 255, 0.18);
+.hal-lens-canvas {
+  width: 20px;
+  height: 20px;
+  margin-right: 6px;
 }
 
-.hal-panel-icon {
+.hal-activity-canvas {
+  width: 44px;
+  height: 20px;
+  margin-right: 6px;
+}
+
+.hal-divider {
+  width: 1px;
+  height: 14px;
+  margin-right: 7px;
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.hal-status-icon {
   icon-size: 14px;
+  width: 15px;
+  height: 15px;
   padding: 0;
-  margin: 0;
+  margin: 0 5px 0 0;
+  color: #ffffff;
 }
 
-.hal-panel-lens {
-  icon-size: 16px;
-  padding: 0;
-  margin: 0;
+.hal-status-icon-dim {
+  opacity: 0.48;
 }
 
-.hal-panel-icon-dim {
-  opacity: 0.45;
+.hal-status-icon-disabled {
+  opacity: 0.42;
 }
 
-.hal-panel-icon-sleep-active {
-  color: #f5c211;
+.hal-moon-awake {
+  color: #b8bcc4;
+  opacity: 0.62;
 }
 
-/* Miniature 5-bar dynamic VU meter (~18px total width) */
-.hal-vu-box {
-  spacing: 2px;
-  padding: 0 1px;
+.hal-moon-sleeping {
+  color: #ffffff;
+  opacity: 1.0;
+  icon-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
 }
 
-.hal-vu-bar {
-  width: 2px;
-  border-radius: 1px;
-  background-color: rgba(160, 165, 175, 0.35);
+/* 5 logical px circular health dot */
+.hal-health-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  margin-left: 2px;
+  margin-right: 1px;
+  background-color: #888888;
 }
 
-.hal-vu-bar-1 { height: 4px; }
-.hal-vu-bar-2 { height: 6px; }
-.hal-vu-bar-3 { height: 8px; }
-.hal-vu-bar-4 { height: 10px; }
-.hal-vu-bar-5 { height: 12px; }
+.hal-health-healthy  { background-color: #83E8AD; }
+.hal-health-degraded { background-color: #FFBF47; }
+.hal-health-failed   { background-color: #FF4040; }
+.hal-health-unknown  { background-color: #888888; }
 
-.hal-vu-bar-active {
-  background-color: #f6f7f9;
-}
-
-.hal-vu-bar-speech {
-  background-color: #e95420;
-}
-
-/* Quick-control popup menu header */
+/* Quick-control popup menu */
 .hal-menu-header {
   spacing: 12px;
   padding: 6px 14px 8px 14px;
@@ -88,13 +103,13 @@
   width: 8px;
   height: 8px;
   border-radius: 99px;
-  background-color: #77767b;
+  background-color: #888888;
 }
 
-.hal-dot-green { background-color: #2ec27e; }
-.hal-dot-amber { background-color: #f5c211; }
-.hal-dot-red   { background-color: #e01b24; }
-.hal-dot-grey  { background-color: #77767b; }
+.hal-dot-green { background-color: #83E8AD; }
+.hal-dot-amber { background-color: #FFBF47; }
+.hal-dot-red   { background-color: #FF4040; }
+.hal-dot-grey  { background-color: #888888; }
 
 .hal-menu-status-label {
   font-size: 10pt;
@@ -108,5 +123,5 @@
 
 .hal-menu-sub-detail {
   font-size: 9pt;
-  opacity: 0.8;
+  opacity: 0.85;
 }

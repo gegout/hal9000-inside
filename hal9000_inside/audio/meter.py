@@ -1,8 +1,8 @@
-"""Normalized, smoothed voice input VU meter for HAL 9000 top-bar and HUD integration.
+"""Normalized, smoothed microphone & playback amplitude meters for HAL 9000.
 
-Derives level strictly from live microphone RMS amplitude (never TTS output).
-Uses fast attack and slower decay for natural visual responsiveness, and
-publishes bounded telemetry at a configurable 10-15 Hz cadence.
+Publishes separate, bounded envelopes (never raw audio) capped at <= 20 Hz:
+- VoiceMeterNormalizer: live microphone RMS with fast attack (40 ms) and smooth release (180 ms).
+- PlaybackEnvelopeMeter: live TTS playback RMS from MeteredAudioSink, stopping immediately on end/cancel.
 """
 
 from __future__ import annotations
@@ -18,17 +18,18 @@ class VoiceMeterNormalizer:
     def __init__(
         self,
         sensitivity: float = 1.0,
-        refresh_hz: float = 12.0,
-        attack_alpha: float = 0.65,
-        decay_alpha: float = 0.22,
+        refresh_hz: float = 20.0,
+        attack_ms: float = 40.0,
+        release_ms: float = 180.0,
         stale_after_ms: int = 1200,
     ) -> None:
         self.sensitivity = max(0.25, min(4.0, float(sensitivity)))
         self.refresh_hz = max(5.0, min(20.0, float(refresh_hz)))
-        self.attack_alpha = max(0.1, min(1.0, float(attack_alpha)))
-        self.decay_alpha = max(0.05, min(0.9, float(decay_alpha)))
+        self.attack_ms = max(5.0, float(attack_ms))
+        self.release_ms = max(20.0, float(release_ms))
         self.stale_after_ms = max(400, int(stale_after_ms))
         self._envelope: float = 0.0
+        self._last_update_ts: float = 0.0
         self._last_emit_ts: float = 0.0
 
     @property
@@ -48,6 +49,7 @@ class VoiceMeterNormalizer:
     def reset(self) -> Dict[str, Any]:
         """Reset envelope immediately when capture stops, HAL is disabled, or sleeping."""
         self._envelope = 0.0
+        self._last_update_ts = 0.0
         return {
             "level": 0.0,
             "bars": 0,
@@ -70,12 +72,12 @@ class VoiceMeterNormalizer:
         speech_detected: bool,
         now: float | None = None,
     ) -> Dict[str, Any] | None:
-        """Update envelope with a new microphone RMS frame.
-
-        Returns a telemetry dict if the configured refresh cadence has elapsed
-        (or if capture just stopped), otherwise returns None to throttle output.
-        """
+        """Update envelope with a new microphone RMS frame (40 ms attack / 180 ms release)."""
         ts = time.monotonic() if now is None else float(now)
+        dt_ms = (ts - self._last_update_ts) * 1000.0 if self._last_update_ts > 0.0 else 30.0
+        dt_ms = max(1.0, min(250.0, dt_ms))
+        self._last_update_ts = ts
+
         if not capturing:
             was_nonzero = self._envelope > 0.005
             self._envelope = 0.0
@@ -86,14 +88,13 @@ class VoiceMeterNormalizer:
                 return payload
             return None
 
-        # Normalize RMS above ambient noise floor using log-compressed dynamic range
         floor = max(float(noise_floor), 8.0)
         above_floor = max(0.0, float(rms) - floor * 0.9)
         snr = (above_floor / max(floor * 1.5, 12.0)) * self.sensitivity
-        # Smooth perceptual compression into [0.0, 1.0]
         target = min(1.0, math.log1p(snr * 3.0) / math.log1p(12.0)) if snr > 0.02 else 0.0
 
-        alpha = self.attack_alpha if target >= self._envelope else self.decay_alpha
+        tau_ms = self.attack_ms if target >= self._envelope else self.release_ms
+        alpha = 1.0 - math.exp(-dt_ms / tau_ms)
         self._envelope = (alpha * target) + ((1.0 - alpha) * self._envelope)
         if self._envelope < 0.01:
             self._envelope = 0.0
@@ -117,3 +118,49 @@ class VoiceMeterNormalizer:
             "speech_detected": bool(speech_detected),
             "stale_after_ms": self.stale_after_ms,
         }
+
+
+class PlaybackEnvelopeMeter:
+    """Normalizes and throttles actual TTS playback RMS amplitude (<= 20 Hz)."""
+
+    def __init__(self, refresh_hz: float = 20.0, attack_ms: float = 30.0, release_ms: float = 120.0) -> None:
+        self.refresh_hz = max(5.0, min(20.0, float(refresh_hz)))
+        self.attack_ms = max(5.0, float(attack_ms))
+        self.release_ms = max(15.0, float(release_ms))
+        self._envelope: float = 0.0
+        self._last_update_ts: float = 0.0
+        self._last_emit_ts: float = 0.0
+
+    @property
+    def min_interval_seconds(self) -> float:
+        return 1.0 / self.refresh_hz
+
+    def reset(self) -> Dict[str, Any]:
+        self._envelope = 0.0
+        self._last_update_ts = 0.0
+        self._last_emit_ts = 0.0
+        return {"level": 0.0, "playing": False}
+
+    def update(self, amp: float, *, playing: bool, now: float | None = None) -> Dict[str, Any] | None:
+        ts = time.monotonic() if now is None else float(now)
+        dt_ms = (ts - self._last_update_ts) * 1000.0 if self._last_update_ts > 0.0 else 40.0
+        dt_ms = max(1.0, min(250.0, dt_ms))
+        self._last_update_ts = ts
+
+        if not playing:
+            was_nonzero = self._envelope > 0.005
+            self._envelope = 0.0
+            if was_nonzero:
+                self._last_emit_ts = ts
+                return {"level": 0.0, "playing": False}
+            return None
+
+        target = max(0.0, min(1.0, float(amp)))
+        tau_ms = self.attack_ms if target >= self._envelope else self.release_ms
+        alpha = 1.0 - math.exp(-dt_ms / tau_ms)
+        self._envelope = (alpha * target) + ((1.0 - alpha) * self._envelope)
+
+        if (ts - self._last_emit_ts) < self.min_interval_seconds:
+            return None
+        self._last_emit_ts = ts
+        return {"level": round(self._envelope, 3), "playing": True}

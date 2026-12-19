@@ -151,11 +151,18 @@ class Hal9000Assistant:
         self.enabled: bool = (eff_startup_mode != "disabled")
         self.mic_enabled: bool = True
         self._initial_sleep: bool = (eff_startup_mode == "sleeping")
-        from .audio.meter import VoiceMeterNormalizer
+        from .audio.meter import PlaybackEnvelopeMeter, VoiceMeterNormalizer
+        from .indicator_state import IndicatorStateResolver
         self.voice_meter = VoiceMeterNormalizer(
             sensitivity=float(self.desktop_config.get("meter_sensitivity", 1.0)),
-            refresh_hz=float(self.desktop_config.get("meter_refresh_hz", 12.0)),
+            refresh_hz=float(self.desktop_config.get("meter_refresh_hz", 20.0)),
         )
+        self.playback_meter = PlaybackEnvelopeMeter(refresh_hz=20.0)
+        self.indicator_resolver = IndicatorStateResolver(
+            enabled=self.enabled,
+            mic_capturing=self.mic_enabled,
+        )
+        self._indicator_task_rev: int = 0
 
         self.local_only = bool(local_only)
         self.local_word_limit = int(cfg_llm.get("local_word_limit", 48))
@@ -1245,13 +1252,29 @@ class Hal9000Assistant:
         )
         return report.delivery_status in ("completed", "partially_delivered")
 
+    def _emit_indicator_status(self) -> None:
+        if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+            from .ipc.protocol import MessageType
+            self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+
     async def _handle_turn(self, pcm_data: bytes, user_speech_end_ns: Optional[int] = None):
-        """Process one completed spoken turn with true streaming speech, bounded retrieval, and delivery state."""
-        if self.is_sleeping:
+        """Process one completed spoken turn with deterministic THINKING/SPEAKING lifecycle."""
+        if self.is_sleeping or not self.enabled:
             return
-        self._cancel_current = False
         self._turn_sequence += 1
         current_turn_seq = self._turn_sequence
+        self.indicator_resolver.start_thinking(current_turn_seq)
+        self._emit_indicator_status()
+        try:
+            return await self._handle_turn_inner(pcm_data, user_speech_end_ns, current_turn_seq)
+        finally:
+            self.indicator_resolver.end_thinking(current_turn_seq)
+            self.indicator_resolver.set_speaking(False, turn_id=current_turn_seq)
+            self._emit_indicator_status()
+
+    async def _handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[int], current_turn_seq: int):
+        """Inner turn handler with true streaming speech, bounded retrieval, and delivery state."""
+        self._cancel_current = False
         turn_speech_end_ns = user_speech_end_ns if user_speech_end_ns is not None else time.monotonic_ns()
         if hasattr(self, "second_thought") and self.second_thought is not None:
             self.second_thought.notify_user_activity(current_turn_seq)
@@ -2860,6 +2883,18 @@ class Hal9000Assistant:
             self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
 
     async def _execute_tool(self, name: str, arguments: Dict[str, Any], user_fallback_text: str = "") -> str:
+        """Execute a foreground tool/research call with deterministic RESEARCHING state lifecycle."""
+        self._indicator_task_rev += 1
+        rev = self._indicator_task_rev
+        self.indicator_resolver.start_research(rev, foreground=True, turn_id=self._turn_sequence)
+        self._emit_indicator_status()
+        try:
+            return await self._execute_tool_inner(name, arguments, user_fallback_text)
+        finally:
+            self.indicator_resolver.end_research(rev)
+            self._emit_indicator_status()
+
+    async def _execute_tool_inner(self, name: str, arguments: Dict[str, Any], user_fallback_text: str = "") -> str:
         """Execute a tool, dispatching internal memory tools in-process to avoid Qdrant locking."""
         import json
         if not isinstance(arguments, dict):
@@ -2915,7 +2950,16 @@ class Hal9000Assistant:
             return await self.mcp.call_tool(name, arguments)
 
     def _broadcast_amplitude(self, amp: float) -> None:
-        """Broadcast 25 Hz RMS audio amplitude to connected GUI clients."""
+        """Broadcast smoothed TTS playback RMS envelope (<= 20 Hz) to connected clients."""
+        is_playing = bool(getattr(self.audio_ctrl, "is_playing", False))
+        # Update authoritative SPEAKING state immediately from real playback
+        prev_speaking = self.indicator_resolver.speaking
+        if is_playing != prev_speaking:
+            self.indicator_resolver.set_speaking(is_playing)
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                from .ipc.protocol import MessageType
+                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+
         if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
             from .ipc.protocol import MessageType
             self.ipc_server.broadcast_event(
@@ -2923,41 +2967,52 @@ class Hal9000Assistant:
                 {"amp": float(amp)},
                 is_amplitude=True,
             )
+            pb_ev = self.playback_meter.update(float(amp), playing=is_playing)
+            if pb_ev is not None:
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_PLAYBACK_AMPLITUDE,
+                    pb_ev,
+                    is_amplitude=True,
+                )
 
     def _get_status_dict(self) -> Dict[str, Any]:
-        """Get live status dictionary for IPC broadcasting."""
-        ui_state = getattr(getattr(self, "ui", None), "current_state", "LISTENING")
-        if not self.enabled:
-            state = "disabled"
-        elif self.is_sleeping:
-            state = "sleeping"
-        elif getattr(self.audio_ctrl, "is_playing", False) or getattr(self, "_turn_active", False) or ui_state in ("RESPONDING", "SPEAKING"):
-            state = "speaking"
-        elif ui_state in ("THINKING", "REFLECTING"):
-            state = "researching"
-        elif self.running:
-            state = "listening"
-        else:
-            state = "idle"
+        """Get live status dictionary driven by the single deterministic IndicatorStateResolver."""
+        is_playing = bool(getattr(self.audio_ctrl, "is_playing", False))
+        ptt_active = bool(getattr(self.audio_ctrl, "push_to_talk_active", False))
+        auto_mode = bool(getattr(self, "auto_mode", True))
+        mic_capturing = bool(self.enabled and not self.is_sleeping and self.mic_enabled and (auto_mode or ptt_active))
+        ptt_ready = bool(self.enabled and not self.is_sleeping and self.mic_enabled and (not auto_mode) and (not ptt_active))
+
+        self.indicator_resolver.set_enabled(bool(self.enabled))
+        self.indicator_resolver.set_sleeping(bool(self.is_sleeping))
+        self.indicator_resolver.set_mic_state(capturing=mic_capturing, ptt_ready=ptt_ready)
+        self.indicator_resolver.set_user_speech(bool(getattr(self, "_user_speaking_now", False)))
+        if is_playing != self.indicator_resolver.speaking:
+            self.indicator_resolver.set_speaking(is_playing)
+
+        snap = self.indicator_resolver.snapshot()
+        state = snap.state.value
 
         from .health import compute_health_summary
         health_summary = compute_health_summary(self)
+        is_muted = bool(getattr(self.metered_playback, "muted", False))
 
-        return {
+        out = {
             "state": state,
-            "enabled": bool(self.enabled),
-            "mic_enabled": bool(self.mic_enabled),
-            "is_sleeping": bool(self.is_sleeping),
             "local_ready": health_summary["subsystems"]["local_inference"]["status"] == "healthy",
             "local_model": getattr(getattr(self.router, "local_client", None), "model", DEFAULT_LOCAL_MODEL),
             "engine": getattr(self, "local_engine", "auto"),
             "remote_reachable": health_summary["subsystems"]["remote_inference"]["status"] == "healthy",
             "remote_model": getattr(getattr(self.router, "remote_client", None), "model", "gemini-4-neon"),
-            "muted": getattr(self.metered_playback, "muted", False),
-            "ptt_active": getattr(self.audio_ctrl, "push_to_talk_active", False),
+            "muted": is_muted,
+            "is_muted": is_muted,
+            "mic_enabled": bool(self.mic_enabled),
+            "ptt_active": ptt_active,
             "health": health_summary,
             "desktop": dict(self.desktop_config),
         }
+        out.update(snap.to_dict())
+        return out
 
     def _get_ipc_snapshot(self) -> Dict[str, Any]:
         """Generate structured snapshot for freshly connected GUI clients."""
