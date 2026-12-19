@@ -137,8 +137,8 @@ class HalGuiApp(Adw.Application):
         self.window: Optional[HalWindow] = None
         self.client = IpcClient(
             on_event=self._on_ipc_event,
-            on_connect=self._on_ipc_connected,
-            on_disconnect=self._on_ipc_disconnected,
+            on_connected=self._on_ipc_connected,
+            on_disconnected=self._on_ipc_disconnected,
         )
 
     def do_startup(self) -> None:
