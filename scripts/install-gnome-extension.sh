@@ -49,6 +49,27 @@ do_install() {
     cp -a "${SRC_DIR}/." "${DEST_DIR}/"
     echo "Installed ${UUID} to ${DEST_DIR}"
 
+    # Ensure Wayland GNOME Dock matches com.canonical.hal9000.gui to the HAL 9000 icon
+    local apps_dir="${HOME}/.local/share/applications"
+    local icon_dir="${HOME}/.local/share/icons/hicolor/256x256/apps"
+    mkdir -p "${apps_dir}" "${icon_dir}"
+    if [[ -f "${REPO_ROOT}/hal9000_inside/gui/assets/hal9000.png" && ! -f "${icon_dir}/hal9000.png" ]]; then
+        cp "${REPO_ROOT}/hal9000_inside/gui/assets/hal9000.png" "${icon_dir}/hal9000.png"
+    fi
+    cat > "${apps_dir}/com.canonical.hal9000.gui.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HAL 9000
+Comment=HAL 9000 Inside — Dialogue, Mind, Dreams, and Settings
+Exec=${HOME}/.local/bin/hal9000-inside gui
+Icon=hal9000
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupWMClass=com.canonical.hal9000.gui
+DESKTOP
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${apps_dir}" 2>/dev/null || true
+
     if check_gnome_shell; then
         if gnome-extensions info "${UUID}" >/dev/null 2>&1; then
             gnome-extensions enable "${UUID}" || true
