@@ -690,6 +690,32 @@ class Hal9000Assistant:
         if self.ipc_server is not None and self.ipc_server.running:
             self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
 
+        # Warm up local LLM KV-cache & Parakeet ONNX in background so Turn 1 has low latency
+        asyncio.create_task(self._warmup_inference_engines())
+
+    async def _warmup_inference_engines(self) -> None:
+        """Non-blocking warmup of local LLM and Parakeet STT to eliminate Turn 1 cold-start."""
+        try:
+            local_client = getattr(self.router, "local_client", None)
+            if local_client is not None and getattr(local_client, "is_local", False):
+                async for _ in local_client.stream_response(
+                    [
+                        {"role": "system", "content": self.system_prompt},
+                        {"role": "user", "content": "ping"},
+                    ],
+                    max_tokens=1,
+                    temperature=0.0,
+                ):
+                    break
+        except Exception as exc:
+            logger.debug(f"Local LLM warmup skipped: {exc}")
+        try:
+            if self.adapter is not None:
+                # 0.25s silent 16kHz PCM frame to warm ONNX session threads
+                await self._transcribe(bytes(16000 // 2))
+        except Exception as exc:
+            logger.debug(f"STT warmup skipped: {exc}")
+
 
     async def run(self):
         """Main voice interaction loop supporting half-duplex ('off') and full-duplex barge-in ('on')."""
@@ -1551,19 +1577,23 @@ class Hal9000Assistant:
                         pm = re.search(pat, u_strip, flags=re.IGNORECASE)
                         if pm:
                             fact_txt = u_strip if cat == "user_profile" else f"User stated ({cat}): {u_strip}"
-                            existing_texts = {(m.get("text") or "").strip().lower() for m in self.memory.inspect_all()}
-                            if fact_txt.strip().lower() not in existing_texts:
+
+                            def _bg_remember(ft: str = fact_txt, c: str = cat, tid: str = user_turn_id) -> None:
                                 try:
-                                    self.memory.remember(
-                                        text=fact_txt,
-                                        category=cat,
-                                        source_turn_id=user_turn_id,
-                                        provenance="user",
-                                        confidence=0.95,
-                                        salience=0.85,
-                                    )
+                                    existing_texts = {(m.get("text") or "").strip().lower() for m in self.memory.inspect_all()}
+                                    if ft.strip().lower() not in existing_texts:
+                                        self.memory.remember(
+                                            text=ft,
+                                            category=c,
+                                            source_turn_id=tid,
+                                            provenance="user",
+                                            confidence=0.95,
+                                            salience=0.85,
+                                        )
                                 except Exception as re_err:
-                                    logger.debug(f"Immediate preference remember failed: {re_err}")
+                                    logger.debug(f"Background preference remember failed: {re_err}")
+
+                            asyncio.create_task(asyncio.to_thread(_bg_remember))
                             break
 
         # 3. Retrieve relevant conversational memory context with a hard deadline (default 250ms).

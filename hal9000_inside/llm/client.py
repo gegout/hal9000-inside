@@ -257,6 +257,8 @@ class LLMClient:
         self.max_retries = max_retries
         self.transport = transport
         self._is_local_override = is_local_override
+        self._pooled_client: Optional[httpx.AsyncClient] = None
+        self._pooled_loop: Optional[asyncio.AbstractEventLoop] = None
         if api_key:
             self.api_key = api_key
         elif self.is_gemini:
@@ -472,6 +474,59 @@ class LLMClient:
                 payload["provider"] = provider
             elif not self.is_local:
                 payload["provider"] = {"sort": "latency"}
+
+        # Reuse a persistent HTTP keep-alive client per event loop for low-latency streaming
+        use_pooled = self.transport is None
+        if use_pooled:
+            loop = asyncio.get_running_loop()
+            if (
+                self._pooled_client is None
+                or self._pooled_client.is_closed
+                or self._pooled_loop is not loop
+            ):
+                self._pooled_client = httpx.AsyncClient(
+                    timeout=self.timeout_seconds,
+                    limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
+                )
+                self._pooled_loop = loop
+            client = self._pooled_client
+            async with client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            ) as response:
+                prefix = "Local LLM" if self.is_local else "OpenRouter"
+                if response.status_code == 401:
+                    raise PermissionError(f"{prefix} Authentication failed: Invalid API key (HTTP 401).")
+                if response.status_code != 200:
+                    err_body = await response.aread()
+                    err_text = err_body.decode('utf-8', errors='ignore')
+                    if self.is_local:
+                        raise LocalModelExecutionError(f"{prefix} stream error (HTTP {response.status_code}): {err_text}", status_code=response.status_code)
+                    raise RuntimeError(f"{prefix} stream error (HTTP {response.status_code}): {err_text}")
+
+                async for line in response.aiter_lines():
+                    if cancel_scope is not None and getattr(cancel_scope, "cancelled", False):
+                        return
+                    if not line:
+                        continue
+                    if line.startswith("data: "):
+                        data_str = line[6:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_data = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk_data.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        content_chunk = delta.get("content")
+                        if content_chunk:
+                            yield content_chunk
+            return
 
         async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
             async with client.stream(
