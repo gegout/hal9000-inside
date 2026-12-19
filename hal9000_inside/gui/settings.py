@@ -1,7 +1,7 @@
 """Settings View for HAL 9000 Desktop Interface (Run B).
 
 Full system settings implementation using Adw.PreferencesPage and Adw.PreferencesGroup:
-- Models & Connections (Local SmolLM3 engine, port, context, remote models)
+- Models & Connections (Local OpenAI-compatible inference endpoint, model, port, remote model)
 - Voice & Audio (ALSA capture/playback devices, VAD thresholds, barge-in)
 - Dialogue (Auto mode, PTT trigger, word limits)
 - Memory (Vector dim, top-k retrieval, Qdrant distance)
@@ -271,9 +271,37 @@ class SettingsView(Gtk.Box):
         self.pref_page.add(group)
 
     def _build_models_group(self) -> None:
+        llm_cfg = self._effective_config.get("engine", {}).get("llm", {})
+        cur_local_url = str(llm_cfg.get("local_base_url", "http://localhost:8336/v1")).strip()
+        cur_local_model = str(llm_cfg.get("local_model", "gemma4-e4b")).strip()
+        cur_remote = str(llm_cfg.get("remote_model", "gemini-4-neon")).strip()
+
         group = Adw.PreferencesGroup()
         group.set_title("Models and Inference")
-        group.set_description("Local SmolLM3 engine and remote neural fallback")
+        group.set_description(
+            f"Local OpenAI-compatible model ({cur_local_model}) and remote self-process model ({cur_remote})"
+        )
+
+        # Live detected local model probe (non-blocking)
+        detected_row = Adw.ActionRow()
+        detected_row.set_title("Detected Local Endpoint Model")
+        detected_row.set_subtitle(f"Probing {cur_local_url}/models …")
+        group.add(detected_row)
+        self._probe_local_endpoint_async(cur_local_url, detected_row, group, cur_remote)
+
+        # Local Endpoint URL
+        url_row = Adw.EntryRow()
+        url_row.set_title("Local Endpoint URL")
+        url_row.set_text(cur_local_url)
+        url_row.connect("changed", lambda r: self._mark_dirty("engine.llm", "local_base_url", r.get_text().strip()))
+        group.add(url_row)
+
+        # Local Model Name
+        local_model_row = Adw.EntryRow()
+        local_model_row.set_title("Local Model")
+        local_model_row.set_text(cur_local_model)
+        local_model_row.connect("changed", lambda r: self._mark_dirty("engine.llm", "local_model", r.get_text().strip()))
+        group.add(local_model_row)
 
         # Local Engine Dropdown
         engine_row = Adw.ComboRow()
@@ -282,7 +310,7 @@ class SettingsView(Gtk.Box):
         engines = ["auto", "intel-gpu", "intel-cpu", "nvidia-gpu"]
         model = Gtk.StringList.new(engines)
         engine_row.set_model(model)
-        cur_engine = self._effective_config.get("engine", {}).get("llm", {}).get("local_engine", "auto")
+        cur_engine = llm_cfg.get("local_engine", "auto")
         if cur_engine in engines:
             engine_row.set_selected(engines.index(cur_engine))
         engine_row.connect("notify::selected", lambda r, p: self._mark_dirty("engine.llm", "local_engine", engines[r.get_selected()]))
@@ -291,20 +319,59 @@ class SettingsView(Gtk.Box):
         # Local Port
         port_row = Adw.EntryRow()
         port_row.set_title("Local Port")
-        cur_port = self._effective_config.get("engine", {}).get("llm", {}).get("local_port", 8336)
+        cur_port = llm_cfg.get("local_port", 8336)
         port_row.set_text(str(cur_port))
         port_row.connect("changed", lambda r: self._on_int_edit(r, "engine.llm", "local_port"))
         group.add(port_row)
 
-        # Remote Fallback Model
+        # Remote Model
         remote_row = Adw.EntryRow()
         remote_row.set_title("Remote Model")
-        cur_remote = self._effective_config.get("engine", {}).get("llm", {}).get("remote_model", "gemini-4-neon")
-        remote_row.set_text(str(cur_remote))
+        remote_row.set_text(cur_remote)
         remote_row.connect("changed", lambda r: self._mark_dirty("engine.llm", "remote_model", r.get_text().strip()))
         group.add(remote_row)
 
         self.pref_page.add(group)
+
+    def _probe_local_endpoint_async(
+        self,
+        base_url: str,
+        row: Adw.ActionRow,
+        group: Adw.PreferencesGroup,
+        remote_model: str,
+    ) -> None:
+        """Query {base_url}/models in a background thread and update the UI row."""
+        import json as _json
+        import threading
+        import urllib.request
+
+        def _worker() -> None:
+            url = f"{base_url.rstrip('/')}/models"
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "hal9000-settings"})
+                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+                ids = [str(m.get("id", "")) for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+                if ids:
+                    detected = ", ".join(ids[:3])
+                    subtitle = f"Active: {detected} ({base_url})"
+                    desc = f"Local model ({detected}) and remote self-process model ({remote_model})"
+                else:
+                    subtitle = f"Endpoint reachable ({base_url}), no models listed"
+                    desc = None
+            except Exception:
+                subtitle = f"Unreachable ({base_url})"
+                desc = None
+
+            def _apply() -> bool:
+                row.set_subtitle(subtitle)
+                if desc:
+                    group.set_description(desc)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, name="hal-settings-model-probe", daemon=True).start()
 
     def _build_audio_group(self) -> None:
         group = Adw.PreferencesGroup()
