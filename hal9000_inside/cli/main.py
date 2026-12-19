@@ -17,11 +17,19 @@ from typing import Optional
 
 def cmd_doctor(args):
     """Run diagnostics on models, dependencies, devices, and configuration."""
+    from hal9000_inside.config import load_config
+    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
+
+    if getattr(args, "json", False):
+        import json as _json
+        from hal9000_inside.health import run_doctor_checks
+        report = run_doctor_checks(config=cfg, assistant=None)
+        print(_json.dumps(report))
+        return 0 if report.get("overall") != "failed" else 1
+
     print("Running HAL 9000 Inside Doctor...")
     issues = 0
 
-    from hal9000_inside.config import load_config
-    cfg = load_config(args.config) if getattr(args, "config", None) else load_config()
     cfg_files = cfg.get("files", {})
     cfg_env = cfg.get("environment", {})
     cfg_llm = cfg.get("engine", {}).get("llm", {})
@@ -611,6 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Run system diagnostics")
+    doctor_parser.add_argument("--json", action="store_true", help="Output structured JSON health report")
 
     # import-key
     subparsers.add_parser("import-key", help="Securely import OpenRouter API key from stdin")

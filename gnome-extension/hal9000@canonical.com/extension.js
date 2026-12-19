@@ -603,26 +603,56 @@ class Hal9000Indicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._remoteHealthRow.item);
 
         this._healthDetailsSubmenu = new PopupMenu.PopupSubMenuMenuItem('Health details');
+        this._runDoctorItem = this._makeActionRow('hal-settings-symbolic.svg', 'Run Doctor Check', () => {
+            this._runDoctorCheck();
+        });
+        this._healthDetailsSubmenu.menu.addMenuItem(this._runDoctorItem);
+        this._healthDetailsSubmenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
         this._subsystemLabels = {};
         const subsystemOrder = [
             ['local_inference', 'Local model'],
             ['remote_inference', 'Remote model'],
+            ['cognition_mcp', 'Cognition MCP'],
             ['stt', 'Speech-to-text'],
             ['tts', 'Text-to-speech'],
             ['memory', 'Memory'],
-            ['workers', 'Workers'],
+            ['audio', 'Audio devices'],
+            ['workers', 'Daemon workers'],
         ];
         for (const [key, label] of subsystemOrder) {
             const subItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-            const subText = new St.Label({
-                text: `${label}: Unknown`,
-                style_class: 'hal-menu-sub-detail',
+            const subRow = new St.BoxLayout({
+                style_class: 'hal-menu-status-row',
+                y_align: Clutter.ActorAlign.CENTER,
             });
-            subItem.add_child(subText);
+            const subDot = new St.Widget({
+                style_class: 'hal-status-dot hal-dot-grey',
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            const subText = new St.Label({
+                text: `${label}: Checking…`,
+                style_class: 'hal-menu-sub-detail',
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            subRow.add_child(subDot);
+            subRow.add_child(subText);
+            subItem.add_child(subRow);
             this._healthDetailsSubmenu.menu.addMenuItem(subItem);
-            this._subsystemLabels[key] = {title: label, widget: subText};
+            this._subsystemLabels[key] = {title: label, dot: subDot, widget: subText};
         }
         this.menu.addMenuItem(this._healthDetailsSubmenu);
+
+        // Automatically run a doctor check when opening the menu if health is unknown or stale
+        this._doctorRunning = false;
+        this._lastDoctorTs = 0;
+        this.menu.connect('open-state-changed', (_menu, isOpen) => {
+            if (isOpen && !this._destroyed) {
+                const ageMs = Date.now() - this._lastDoctorTs;
+                if (this._state.health.overall === 'unknown' || ageMs > 45000)
+                    this._runDoctorCheck();
+            }
+        });
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
@@ -682,7 +712,49 @@ class Hal9000Indicator extends PanelMenu.Button {
     _startHalDaemon() {
         const bin = resolveHalBinary();
         if (bin)
-            spawnDetached([bin, 'run']);
+            spawnDetached(['/bin/bash', '-lc', `source ~/.bashrc 2>/dev/null || true; exec "${bin}" run`]);
+    }
+
+    _runDoctorCheck() {
+        if (this._destroyed || this._doctorRunning)
+            return;
+        this._lastDoctorTs = Date.now();
+
+        if (this._state.connected) {
+            this._ipc.sendCommand('CMD_RUN_DOCTOR', {});
+            return;
+        }
+
+        const bin = resolveHalBinary();
+        if (!bin)
+            return;
+
+        this._doctorRunning = true;
+        try {
+            const proc = Gio.Subprocess.new(
+                ['/bin/bash', '-lc', `source ~/.bashrc 2>/dev/null || true; exec "${bin}" doctor --json`],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+            );
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                this._doctorRunning = false;
+                if (this._destroyed)
+                    return;
+                try {
+                    const [, stdout] = p.communicate_utf8_finish(res);
+                    if (stdout && stdout.trim().startsWith('{')) {
+                        const parsed = JSON.parse(stdout.trim());
+                        if (parsed && typeof parsed === 'object' && parsed.subsystems) {
+                            this._state.health = parsed;
+                            this._renderHealth();
+                        }
+                    }
+                } catch (_e) {
+                    // Ignore parse/subprocess errors cleanly
+                }
+            });
+        } catch (_e) {
+            this._doctorRunning = false;
+        }
     }
 
     _onIpcConnect() {
@@ -922,7 +994,7 @@ class Hal9000Indicator extends PanelMenu.Button {
         if (this._destroyed)
             return;
         const health = this._state.health || {};
-        const overall = this._state.connected ? (health.overall || 'unknown') : 'unknown';
+        const overall = health.overall || 'unknown';
 
         const iconMap = {
             healthy: 'hal-health-healthy.svg',
@@ -933,8 +1005,8 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._healthIcon.gicon = this._getIcon(iconMap[overall] || iconMap.unknown);
 
         const subsystems = health.subsystems || {};
-        const localSub = subsystems.local_inference || {status: 'unknown', detail: 'Not connected'};
-        const remoteSub = subsystems.remote_inference || {status: 'unknown', detail: 'Not connected'};
+        const localSub = subsystems.local_inference || {status: 'unknown', detail: 'Not checked yet'};
+        const remoteSub = subsystems.remote_inference || {status: 'unknown', detail: 'Not checked yet'};
 
         this._localHealthRow.dot.style_class = `hal-status-dot ${healthStatusToDotClass(localSub.status)}`;
         this._localHealthRow.valueLabel.text = healthStatusToShortLabel(localSub.status, false);
@@ -947,8 +1019,10 @@ class Hal9000Indicator extends PanelMenu.Button {
             if (sub) {
                 const statusLabel = healthStatusToShortLabel(sub.status, key === 'remote_inference');
                 const detail = sub.detail ? ` — ${sub.detail}` : '';
+                entry.dot.style_class = `hal-status-dot ${healthStatusToDotClass(sub.status)}`;
                 entry.widget.text = `${entry.title}: ${statusLabel}${detail}`;
             } else {
+                entry.dot.style_class = 'hal-status-dot hal-dot-grey';
                 entry.widget.text = `${entry.title}: Unknown`;
             }
         }

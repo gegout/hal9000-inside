@@ -160,20 +160,22 @@ class Hal9000Assistant:
         self.local_only = bool(local_only)
         self.local_word_limit = int(cfg_llm.get("local_word_limit", 48))
 
-        # System Prompt resolution (explicit string -> explicit path -> config path -> default markdown/string)
+        # System Prompt resolution (explicit string -> explicit path -> config persona override -> config path -> default)
         self.system_prompt_path = (
             system_prompt_path
             or (cfg_cli_runlocal.get("system_prompt") if self.local_only else None)
             or cfg_files.get("system_prompt_path")
             or None
         )
+        cfg_persona_prompt = str(self.config.get("persona", {}).get("system_prompt", "")).strip()
         if system_prompt is not None:
             self.system_prompt = system_prompt.strip() or HAL9000_SYSTEM_PROMPT
-        elif self.local_only or system_prompt_path is not None:
-            self.system_prompt = load_system_prompt(
-                self.system_prompt_path,
-                strict=bool(system_prompt_path is not None),
-            )
+        elif system_prompt_path is not None:
+            self.system_prompt = load_system_prompt(self.system_prompt_path, strict=True)
+        elif cfg_persona_prompt:
+            self.system_prompt = cfg_persona_prompt
+        elif self.local_only:
+            self.system_prompt = load_system_prompt(self.system_prompt_path, strict=False)
         else:
             self.system_prompt = HAL9000_SYSTEM_PROMPT
 
@@ -3091,7 +3093,7 @@ class Hal9000Assistant:
             return {"enabled": self.enabled}
 
         elif m_type == MessageType.CMD_SET_MIC_ENABLED:
-            new_mic = bool(payload.get("mic_enabled", True))
+            new_mic = bool(payload.get("mic_enabled", payload.get("enabled", True)))
             self.mic_enabled = new_mic
             if not new_mic:
                 reset_payload = self.voice_meter.reset()
@@ -3100,6 +3102,11 @@ class Hal9000Assistant:
             if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
                 self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
             return {"mic_enabled": self.mic_enabled}
+
+        elif m_type == MessageType.CMD_RUN_DOCTOR:
+            from .health import trigger_background_doctor_refresh
+            trigger_background_doctor_refresh(self, force=True)
+            return {"status": "running"}
 
         elif m_type == MessageType.CMD_TOGGLE_PTT:
             curr = getattr(self.audio_ctrl, "push_to_talk_active", False)
@@ -3156,6 +3163,10 @@ class Hal9000Assistant:
                 cli_up = updates["cli"]
                 if "brain_view" in cli_up and hasattr(self, "brain_view") and self.brain_view:
                     self.brain_view.set_mode(cli_up["brain_view"])
+            if "persona" in updates and isinstance(updates["persona"], dict):
+                if "system_prompt" in updates["persona"]:
+                    custom_prompt = str(updates["persona"]["system_prompt"] or "").strip()
+                    self.system_prompt = custom_prompt or HAL9000_SYSTEM_PROMPT
             if "desktop" in updates and isinstance(updates["desktop"], dict):
                 self.desktop_config.update(updates["desktop"])
                 self.voice_meter.configure(

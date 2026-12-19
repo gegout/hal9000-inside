@@ -1,98 +1,337 @@
-"""Authoritative Health Telemetry Aggregator for HAL 9000.
+"""Authoritative Health Telemetry & Doctor Checks for HAL 9000.
 
-Derives overall and per-subsystem health ('healthy' | 'degraded' | 'failed' | 'unknown')
-from HAL's live runtime state without confusing intentional offline/local-only operation
-with an application failure. Never includes credentials, dialogue text, or private memories.
+Runs real diagnostic checks (local model endpoint & model presence, remote API
+connectivity, Cognition MCP health, Parakeet STT model, Piper TTS model, E5/Qdrant
+memory, ALSA audio devices, and daemon workers) without confusing intentional
+local-only operation with an application failure. Never includes credentials,
+dialogue text, or private memories.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Dict, Optional
+
+_DOCTOR_CACHE_LOCK = threading.Lock()
+_DOCTOR_CACHE_DATA: Optional[Dict[str, Any]] = None
+_DOCTOR_CACHE_TS: float = 0.0
+_DOCTOR_REFRESH_IN_FLIGHT: bool = False
+_DOCTOR_CACHE_TTL_SEC = 45.0
+
+
+def _http_get_json(url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 1.8) -> tuple[int, Any, Optional[str]]:
+    req_headers = {"User-Agent": "hal9000-doctor"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return resp.status, json.loads(raw), None
+            except Exception:
+                return resp.status, raw, None
+    except urllib.error.HTTPError as e:
+        return int(e.code), None, f"HTTP {e.code}"
+    except Exception as e:
+        return 0, None, str(e)[:80]
+
+
+def run_doctor_checks(
+    config: Optional[Dict[str, Any]] = None,
+    assistant: Any = None,
+    timeout: float = 1.8,
+) -> Dict[str, Any]:
+    """Run real doctor probes for models, connections, audio, and storage.
+
+    Safe to call both inside a running HAL daemon and standalone via
+    `hal9000-inside doctor --json` when HAL is stopped.
+    """
+    from .config import load_config
+    from .llm.client import load_gemini_api_key, load_openrouter_api_key
+    from .llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL
+    from .tts import resolve_config_path, resolve_model_path
+
+    cfg = config if isinstance(config, dict) else load_config()
+    cfg_files = cfg.get("files", {})
+    cfg_llm = cfg.get("engine", {}).get("llm", {})
+    local_only = bool(getattr(assistant, "local_only", False)) if assistant is not None else False
+
+    # 1. Local inference endpoint + model availability
+    local_base_url = str(cfg_llm.get("local_base_url", DEFAULT_LOCAL_ENDPOINT)).rstrip("/")
+    local_model_id = str(cfg_llm.get("local_model", DEFAULT_LOCAL_MODEL))
+    code, body, err = _http_get_json(f"{local_base_url}/models", timeout=timeout)
+    if code == 200:
+        model_ids = []
+        if isinstance(body, dict) and isinstance(body.get("data"), list):
+            model_ids = [str(m.get("id", "")) for m in body["data"] if isinstance(m, dict)]
+        if not model_ids or any(local_model_id in mid or mid in local_model_id for mid in model_ids):
+            local_status = "healthy"
+            local_detail = f"{local_model_id} reachable at {local_base_url}"
+        else:
+            local_status = "degraded"
+            local_detail = f"Endpoint up, but '{local_model_id}' not listed ({', '.join(model_ids[:2])})"
+    else:
+        local_status = "failed"
+        local_detail = f"Unreachable at {local_base_url} ({err or 'offline'})"
+
+    # 2. Remote inference API key + live reachability
+    remote_base_url = str(cfg_llm.get("remote_base_url", "")).rstrip("/")
+    remote_model_id = str(cfg_llm.get("remote_model", "gemini-4-neon"))
+    if local_only:
+        remote_status = "offline_intentional"
+        remote_detail = "Local-only mode (intentional)"
+    elif not remote_base_url:
+        remote_status = "offline_intentional"
+        remote_detail = "No remote endpoint configured"
+    else:
+        is_gemini = "generativelanguage.googleapis.com" in remote_base_url.lower()
+        api_key = load_gemini_api_key() if is_gemini else load_openrouter_api_key()
+        if not api_key:
+            remote_status = "degraded"
+            remote_detail = f"API key not set ({remote_model_id})"
+        else:
+            probe_url = f"{remote_base_url}/models"
+            hdrs = {"Authorization": f"Bearer {api_key}"}
+            if is_gemini:
+                # Gemini OpenAI-compat /models accepts Bearer token or x-goog-api-key
+                hdrs["x-goog-api-key"] = api_key
+            r_code, _r_body, r_err = _http_get_json(probe_url, headers=hdrs, timeout=timeout)
+            if r_code in (200, 204):
+                remote_status = "healthy"
+                remote_detail = f"{remote_model_id} connected"
+            elif r_code in (401, 403):
+                remote_status = "failed"
+                remote_detail = f"Authentication failed (HTTP {r_code})"
+            elif r_code > 0:
+                remote_status = "degraded"
+                remote_detail = f"API returned HTTP {r_code} ({remote_model_id})"
+            else:
+                remote_status = "degraded"
+                remote_detail = f"Unreachable ({r_err or 'network error'})"
+
+    # 3. Cognition MCP connection (Canonical knowledge server on tailnet)
+    cog_key = os.environ.get("COGNITION_API_KEY", "").strip()
+    cog_url = os.environ.get("COGNITION_MCP_URL", "https://mele-2.taildbd3d0.ts.net/mcp").strip()
+    cog_health_url = cog_url[:-4] + "/health" if cog_url.endswith("/mcp") else cog_url.rstrip("/") + "/health"
+    c_code, c_body, c_err = _http_get_json(cog_health_url, timeout=timeout)
+    if c_code == 200 and isinstance(c_body, dict) and c_body.get("status") == "ok":
+        if cog_key:
+            cog_status = "healthy"
+            cog_detail = "Cognition MCP reachable & key set"
+        else:
+            cog_status = "degraded"
+            cog_detail = "Cognition reachable, COGNITION_API_KEY not in env"
+    elif not cog_key:
+        cog_status = "offline_intentional"
+        cog_detail = "Optional — not configured"
+    else:
+        cog_status = "degraded"
+        cog_detail = f"Unreachable ({c_err or f'HTTP {c_code}'})"
+
+    # 4. STT (Myna Parakeet TDT 0.6B)
+    parakeet_dir = os.path.expanduser(
+        cfg_files.get("parakeet_model_dir", "~/.cache/myna/models/parakeet-tdt-0.6b-v3-int8")
+    )
+    parakeet_ok = os.path.isfile(os.path.join(parakeet_dir, "encoder-model.int8.onnx"))
+    stt_status = "healthy" if parakeet_ok else "failed"
+    stt_detail = "Parakeet TDT 0.6B model verified" if parakeet_ok else "Parakeet ONNX model missing"
+
+    # 5. TTS (Piper HAL 9000 voice)
+    tts_model = resolve_model_path(cfg_files.get("tts_model_path"))
+    tts_cfg = resolve_config_path(cfg_files.get("tts_config_path"))
+    tts_ok = os.path.isfile(tts_model) and os.path.isfile(tts_cfg)
+    tts_status = "healthy" if tts_ok else "failed"
+    tts_detail = "Piper HAL voice model verified" if tts_ok else "Piper HAL voice files missing"
+
+    # 6. Memory (Multilingual E5 + Qdrant)
+    e5_dir = os.path.expanduser(
+        cfg_files.get("e5_model_dir", "~/.cache/hal9000/models/multilingual-e5-small/onnx")
+    )
+    e5_ok = os.path.isfile(os.path.join(e5_dir, "model.onnx"))
+    mem_runtime_ok = True if assistant is None else (getattr(assistant, "memory", None) is not None)
+    if e5_ok and mem_runtime_ok:
+        mem_status = "healthy"
+        mem_detail = "E5 ONNX + Qdrant memory ready"
+    elif not e5_ok:
+        mem_status = "failed"
+        mem_detail = "Multilingual E5 ONNX model missing"
+    else:
+        mem_status = "failed"
+        mem_detail = "Memory store not initialized"
+
+    # 7. Audio devices (ALSA)
+    try:
+        from .audio import list_audio_devices
+        caps, plays = list_audio_devices()
+        if caps and plays:
+            audio_status = "healthy"
+            audio_detail = f"{len(caps)} mic(s), {len(plays)} output(s) ready"
+        elif caps or plays:
+            audio_status = "degraded"
+            audio_detail = f"{len(caps)} mic(s), {len(plays)} output(s)"
+        else:
+            audio_status = "degraded"
+            audio_detail = "No ALSA capture/playback devices found"
+    except Exception as exc:
+        audio_status = "degraded"
+        audio_detail = f"Audio probe error: {str(exc)[:60]}"
+
+    # 8. Critical daemon workers
+    if assistant is None:
+        workers_status = "unknown"
+        workers_detail = "HAL daemon stopped"
+    else:
+        ipc_srv = getattr(assistant, "ipc_server", None)
+        ipc_ok = bool(ipc_srv is not None and getattr(ipc_srv, "running", False))
+        intero = getattr(assistant, "interoception", None)
+        recent_err = getattr(intero, "last_error", None) if intero is not None else None
+        if not ipc_ok:
+            workers_status = "degraded"
+            workers_detail = "IPC server not active"
+        elif recent_err:
+            workers_status = "degraded"
+            workers_detail = f"Recent fault: {str(recent_err)[:70]}"
+        else:
+            workers_status = "healthy"
+            workers_detail = "IPC, audio loop & reflection nominal"
+
+    subsystems = {
+        "local_inference": {"status": local_status, "label": "Local model", "detail": local_detail, "model": local_model_id},
+        "remote_inference": {"status": remote_status, "label": "Remote model", "detail": remote_detail, "model": remote_model_id},
+        "cognition_mcp": {"status": cog_status, "label": "Cognition MCP", "detail": cog_detail},
+        "stt": {"status": stt_status, "label": "Speech-to-text", "detail": stt_detail},
+        "tts": {"status": tts_status, "label": "Text-to-speech", "detail": tts_detail},
+        "memory": {"status": mem_status, "label": "Memory (E5/Qdrant)", "detail": mem_detail},
+        "audio": {"status": audio_status, "label": "Audio devices", "detail": audio_detail},
+        "workers": {"status": workers_status, "label": "Daemon workers", "detail": workers_detail},
+    }
+
+    # Overall health: failed > degraded > healthy (offline_intentional & unknown daemon are not failures)
+    statuses = [s["status"] for s in subsystems.values()]
+    if "failed" in statuses:
+        overall = "failed"
+        summary = "; ".join(f"{s['label']}: {s['detail']}" for s in subsystems.values() if s["status"] == "failed")
+    elif "degraded" in statuses:
+        overall = "degraded"
+        summary = "; ".join(f"{s['label']}: {s['detail']}" for s in subsystems.values() if s["status"] == "degraded")
+    else:
+        overall = "healthy"
+        summary = "All HAL 9000 doctor checks passed"
+
+    result = {
+        "overall": overall,
+        "summary": summary,
+        "checked_at": time.time(),
+        "subsystems": subsystems,
+    }
+    with _DOCTOR_CACHE_LOCK:
+        global _DOCTOR_CACHE_DATA, _DOCTOR_CACHE_TS
+        _DOCTOR_CACHE_DATA = result
+        _DOCTOR_CACHE_TS = time.monotonic()
+    return result
+
+
+def trigger_background_doctor_refresh(assistant: Any = None, force: bool = False) -> None:
+    """Refresh doctor probes asynchronously in a daemon thread so audio/IPC never block."""
+    global _DOCTOR_REFRESH_IN_FLIGHT
+    with _DOCTOR_CACHE_LOCK:
+        now = time.monotonic()
+        if _DOCTOR_REFRESH_IN_FLIGHT:
+            return
+        if not force and _DOCTOR_CACHE_DATA is not None and (now - _DOCTOR_CACHE_TS) < _DOCTOR_CACHE_TTL_SEC:
+            return
+        _DOCTOR_REFRESH_IN_FLIGHT = True
+
+    def _worker() -> None:
+        global _DOCTOR_REFRESH_IN_FLIGHT
+        try:
+            res = run_doctor_checks(assistant=assistant)
+            ipc_srv = getattr(assistant, "ipc_server", None) if assistant is not None else None
+            if ipc_srv is not None and getattr(ipc_srv, "running", False):
+                from .ipc.protocol import MessageType
+                ipc_srv.broadcast_event(MessageType.EVT_HEALTH, res)
+        except Exception:
+            pass
+        finally:
+            with _DOCTOR_CACHE_LOCK:
+                _DOCTOR_REFRESH_IN_FLIGHT = False
+
+    threading.Thread(target=_worker, name="hal-doctor-probe", daemon=True).start()
 
 
 def compute_health_summary(assistant: Any) -> Dict[str, Any]:
-    """Build a structured, non-sensitive health payload from Hal9000Assistant state."""
+    """Return latest doctor-backed health summary without blocking the caller.
+
+    Triggers a background doctor refresh if the cache is stale, and overlays
+    live in-process runtime status (e.g. local_only, stopped server, IPC).
+    """
     router = getattr(assistant, "router", None)
     local_client = getattr(router, "local_client", None) if router is not None else None
     remote_client = getattr(router, "remote_client", None) if router is not None else None
     local_only = bool(getattr(assistant, "local_only", False))
 
-    # 1. Local inference health
+    # For real Hal9000Assistant instances, use cached doctor probe + background refresh
+    with _DOCTOR_CACHE_LOCK:
+        cached = _DOCTOR_CACHE_DATA
+        stale = cached is None or (time.monotonic() - _DOCTOR_CACHE_TS) >= _DOCTOR_CACHE_TTL_SEC
+
+    if stale and hasattr(assistant, "ipc_server") and getattr(getattr(assistant, "ipc_server", None), "running", False):
+        # Only spawn background HTTP probes for live assistant instances (not unit-test fakes)
+        if getattr(assistant, "config", None) is not None:
+            trigger_background_doctor_refresh(assistant=assistant, force=False)
+
+    if cached is not None and getattr(assistant, "config", None) is not None:
+        return cached
+
+    # Fast in-process fallback (used before first doctor probe finishes or in unit tests)
     local_model = getattr(local_client, "model", "gemma4-e4b") if local_client is not None else "unavailable"
     local_srv = getattr(assistant, "local_server", None)
     local_failed = bool(local_srv is not None and not getattr(local_srv, "is_running", True))
     if local_client is None:
-        local_status = "failed"
-        local_detail = "No local LLM client configured"
+        local_status, local_detail = "failed", "No local LLM client configured"
     elif local_failed:
-        local_status = "failed"
-        local_detail = f"Managed local server stopped ({local_model})"
+        local_status, local_detail = "failed", f"Managed local server stopped ({local_model})"
     else:
-        local_status = "healthy"
-        local_detail = f"Ready ({local_model})"
+        local_status, local_detail = "healthy", f"Ready ({local_model})"
 
-    # 2. Remote inference health (intentional local_only is NOT a failure!)
     remote_model = getattr(remote_client, "model", "none") if remote_client is not None else "none"
     if local_only or remote_client is None:
-        remote_status = "offline_intentional"
-        remote_detail = "Local-only mode (intentional)"
+        remote_status, remote_detail = "offline_intentional", "Local-only mode (intentional)"
     elif not getattr(remote_client, "is_configured", False):
-        remote_status = "degraded"
-        remote_detail = f"API key not configured ({remote_model})"
+        remote_status, remote_detail = "degraded", f"API key not configured ({remote_model})"
     else:
         conn = getattr(router, "connectivity", None)
         is_conn = bool(getattr(conn, "is_connected", True)) if conn is not None else True
         is_unreach = bool(getattr(router, "is_remote_unreachable", False))
         if is_conn and not is_unreach:
-            remote_status = "healthy"
-            remote_detail = f"Online ({remote_model})"
+            remote_status, remote_detail = "healthy", f"Online ({remote_model})"
         else:
-            remote_status = "degraded"
-            remote_detail = f"Unreachable — using local fallback ({remote_model})"
+            remote_status, remote_detail = "degraded", f"Unreachable — local fallback ({remote_model})"
 
-    # 3. STT (Parakeet)
     adapter = getattr(assistant, "adapter", None)
     stt_loaded = bool(adapter is not None and (getattr(adapter, "_onnx", None) is not None or getattr(adapter, "_model", None) is not None or not hasattr(adapter, "_load_model")))
-    stt_status = "healthy" if stt_loaded else "degraded"
-    stt_detail = "Parakeet TDT ready" if stt_loaded else "STT initializing or unavailable"
-
-    # 4. TTS (Piper)
     tts = getattr(assistant, "tts", None)
     tts_loaded = bool(tts is not None and (getattr(tts, "_voice", None) is not None or not hasattr(tts, "load")))
-    tts_status = "healthy" if tts_loaded else "degraded"
-    tts_detail = "Piper HAL voice ready" if tts_loaded else "TTS initializing or unavailable"
-
-    # 5. Memory (SQLite + Qdrant)
-    memory = getattr(assistant, "memory", None)
-    mem_ok = memory is not None
-    mem_status = "healthy" if mem_ok else "failed"
-    mem_detail = "SQLite + Qdrant operational" if mem_ok else "Memory store unavailable"
-
-    # 6. Critical workers (IPC server, recent interoception errors)
+    mem_ok = getattr(assistant, "memory", None) is not None
     ipc_srv = getattr(assistant, "ipc_server", None)
     ipc_ok = bool(ipc_srv is not None and getattr(ipc_srv, "running", False))
     intero = getattr(assistant, "interoception", None)
     recent_err = getattr(intero, "last_error", None) if intero is not None else None
-    if not ipc_ok:
-        workers_status = "degraded"
-        workers_detail = "IPC server not active"
-    elif recent_err:
-        workers_status = "degraded"
-        workers_detail = f"Recent subsystem fault: {str(recent_err)[:80]}"
-    else:
-        workers_status = "healthy"
-        workers_detail = "IPC, audio loop & reflection nominal"
 
     subsystems = {
         "local_inference": {"status": local_status, "label": "Local model", "detail": local_detail, "model": str(local_model)},
         "remote_inference": {"status": remote_status, "label": "Remote model", "detail": remote_detail, "model": str(remote_model)},
-        "stt": {"status": stt_status, "label": "Speech recognition", "detail": stt_detail},
-        "tts": {"status": tts_status, "label": "Speech synthesis", "detail": tts_detail},
-        "memory": {"status": mem_status, "label": "Memory store", "detail": mem_detail},
-        "workers": {"status": workers_status, "label": "Background workers", "detail": workers_detail},
+        "stt": {"status": "healthy" if stt_loaded else "degraded", "label": "Speech-to-text", "detail": "Parakeet TDT ready" if stt_loaded else "STT unavailable"},
+        "tts": {"status": "healthy" if tts_loaded else "degraded", "label": "Text-to-speech", "detail": "Piper HAL voice ready" if tts_loaded else "TTS unavailable"},
+        "memory": {"status": "healthy" if mem_ok else "failed", "label": "Memory (E5/Qdrant)", "detail": "SQLite + Qdrant operational" if mem_ok else "Memory store unavailable"},
+        "workers": {"status": "degraded" if (not ipc_ok or recent_err) else "healthy", "label": "Daemon workers", "detail": "IPC server not active" if not ipc_ok else (f"Recent fault: {str(recent_err)[:70]}" if recent_err else "IPC, audio loop & reflection nominal")},
     }
-
-    # Compute overall health: failed > degraded > healthy
     statuses = [s["status"] for s in subsystems.values()]
     if "failed" in statuses:
         overall = "failed"
@@ -104,8 +343,4 @@ def compute_health_summary(assistant: Any) -> Dict[str, Any]:
         overall = "healthy"
         summary = "All HAL 9000 subsystems nominal"
 
-    return {
-        "overall": overall,
-        "summary": summary,
-        "subsystems": subsystems,
-    }
+    return {"overall": overall, "summary": summary, "subsystems": subsystems}

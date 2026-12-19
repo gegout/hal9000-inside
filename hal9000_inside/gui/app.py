@@ -31,11 +31,19 @@ from ..ipc.protocol import IpcMessage, MessageType
 class HalTabWindow(Gtk.Window):
     """Fully resizable auxiliary window displaying a specific tab (Comms, Mind, Setup)."""
 
-    def __init__(self, title: str, child_widget: Gtk.Widget, parent_window: Gtk.Window):
-        super().__init__(title=f"HAL 9000 — {title}")
-        self.set_transient_for(parent_window)
+    def __init__(
+        self,
+        title: str,
+        child_widget: Gtk.Widget,
+        parent_window: Optional[Gtk.Window] = None,
+        application: Optional[Gtk.Application] = None,
+        default_size: tuple[int, int] = (480, 520),
+    ):
+        super().__init__(application=application, title=f"HAL 9000 — {title}")
+        if parent_window is not None:
+            self.set_transient_for(parent_window)
         self.set_resizable(True)
-        self.set_default_size(480, 520)
+        self.set_default_size(default_size[0], default_size[1])
         self.add_css_class("hal-aux-window")
 
         header = Gtk.HeaderBar()
@@ -114,7 +122,13 @@ class HalWindow(Gtk.Window):
             elif tab_name == "mind":
                 w = HalTabWindow("Cognitive Mind", self.mind_view, self)
             elif tab_name == "settings":
-                w = HalTabWindow("Setup & Config", self.settings_view, self)
+                w = HalTabWindow(
+                    "Setup & Config",
+                    self.settings_view,
+                    parent_window=None,
+                    application=self.get_application(),
+                    default_size=(640, 740),
+                )
             elif tab_name == "dreams":
                 w = HalTabWindow("Sleep Consolidation", self.dreams_view, self)
             else:
@@ -210,8 +224,7 @@ class HalGuiApp(Adw.Application):
             self.window = HalWindow(self, self.client)
 
         if open_settings:
-            self.window.set_visible(True)
-            self.window.present()
+            # Open ONLY the standalone native Adwaita Settings window (not the 310x218 HUD)
             self.window._open_tab("settings")
         elif toggle:
             self.window.toggle_visibility()

@@ -31,6 +31,27 @@ from ..desktop_integration import get_gnome_extension_status
 from ..ipc.protocol import MessageType
 
 
+def _load_default_system_prompt() -> str:
+    """Load default HAL 9000 system prompt without importing heavy LLM dependencies."""
+    from pathlib import Path
+
+    prompt_file = Path(__file__).resolve().parent.parent.parent / "models" / "hal9000" / "system_prompt.md"
+    try:
+        if prompt_file.is_file():
+            text = prompt_file.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    except Exception:
+        pass
+    return (
+        "You are HAL 9000, the onboard artificial intelligence from 2001: A Space Odyssey.\n"
+        "Your persona is calm, polite, logical, precise, and completely composed."
+    )
+
+
+HAL9000_SYSTEM_PROMPT = _load_default_system_prompt()
+
+
 class SettingsView(Gtk.Box):
     """Complete Preferences & Settings interface for HAL 9000."""
 
@@ -84,6 +105,7 @@ class SettingsView(Gtk.Box):
 
         # Populate Setting Groups
         self._build_desktop_integration_group()
+        self._build_prompt_group()
         self._build_models_group()
         self._build_audio_group()
         self._build_dialogue_group()
@@ -184,6 +206,67 @@ class SettingsView(Gtk.Box):
         hz_row.set_text(str(desktop_cfg.get("meter_refresh_hz", 12)))
         hz_row.connect("changed", lambda r: self._on_int_edit(r, "desktop", "meter_refresh_hz"))
         group.add(hz_row)
+
+        self.pref_page.add(group)
+
+    def _build_prompt_group(self) -> None:
+        group = Adw.PreferencesGroup()
+        group.set_title("HAL 9000 System Prompt")
+        group.set_description("Define HAL 9000's persona, tone, and behavioral instructions (applied live on Apply)")
+
+        saved_prompt = str(self._effective_config.get("persona", {}).get("system_prompt", "")).strip()
+        initial_text = saved_prompt or HAL9000_SYSTEM_PROMPT
+
+        # Multi-line scrollable prompt editor
+        editor_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        editor_box.set_margin_top(6)
+        editor_box.set_margin_bottom(6)
+        editor_box.set_margin_start(8)
+        editor_box.set_margin_end(8)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_min_content_height(180)
+        scroller.set_max_content_height(260)
+        scroller.set_vexpand(False)
+        scroller.set_hexpand(True)
+        scroller.set_has_frame(True)
+
+        text_view = Gtk.TextView()
+        text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        text_view.set_top_margin(8)
+        text_view.set_bottom_margin(8)
+        text_view.set_left_margin(8)
+        text_view.set_right_margin(8)
+        buf = text_view.get_buffer()
+        buf.set_text(initial_text)
+
+        def _on_prompt_changed(b: Gtk.TextBuffer) -> None:
+            start, end = b.get_bounds()
+            txt = b.get_text(start, end, False).strip()
+            self._mark_dirty("persona", "system_prompt", "" if txt == HAL9000_SYSTEM_PROMPT.strip() else txt)
+
+        buf.connect("changed", _on_prompt_changed)
+        scroller.set_child(text_view)
+        editor_box.append(scroller)
+
+        # Reset Prompt to Default button
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        reset_btn = Gtk.Button(label="Reset Prompt to Default")
+        reset_btn.connect("clicked", lambda _b: buf.set_text(HAL9000_SYSTEM_PROMPT))
+        btn_row.append(reset_btn)
+        editor_box.append(btn_row)
+
+        editor_row = Adw.PreferencesRow()
+        editor_row.set_activatable(False)
+        editor_row.set_child(editor_box)
+        group.add(editor_row)
+
+        # Optional Markdown file path
+        file_row = Adw.EntryRow()
+        file_row.set_title("Prompt Markdown File (optional)")
+        file_row.set_text(str(self._effective_config.get("files", {}).get("system_prompt_path", "models/hal9000/system_prompt.md")))
+        file_row.connect("changed", lambda r: self._mark_dirty("files", "system_prompt_path", r.get_text().strip()))
+        group.add(file_row)
 
         self.pref_page.add(group)
 
@@ -415,6 +498,7 @@ class SettingsView(Gtk.Box):
             self.pref_page = Adw.PreferencesPage()
             parent.set_child(self.pref_page)
             self._build_desktop_integration_group()
+            self._build_prompt_group()
             self._build_models_group()
             self._build_audio_group()
             self._build_dialogue_group()

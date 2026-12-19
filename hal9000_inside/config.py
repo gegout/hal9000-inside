@@ -92,6 +92,9 @@ e5_model_dir = "~/.cache/hal9000/models/multilingual-e5-small/onnx"
 parakeet_model_dir = "~/.cache/myna/models/parakeet-tdt-0.6b-v3-int8"
 
 # ------------------------------------------------------------------------------
+[persona]
+system_prompt = ""                # Custom HAL 9000 system prompt (empty = built-in HAL 9000 prompt)
+
 # Layer 4: Engine Defaults & Cognitive Subsystems
 # ------------------------------------------------------------------------------
 
