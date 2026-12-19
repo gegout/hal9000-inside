@@ -1,98 +1,78 @@
-"""Compact Sci-Fi HUD Application Window for HAL 9000 Desktop Interface.
+"""Native GTK4/Adwaita Desktop Window for HAL 9000 Inside.
 
-Pixel-accurate implementation matching user's design reference:
-- Main instrument panel: Fixed 310 x 218 non-resizable window without text or bloated bars.
-- Resizable auxiliary tab windows (Comms/Dialogue, Mind/Cognition, Setup/Settings)
-  open on demand upon clicking the respective right-column icon buttons.
-- F9 shortcut toggles visibility of the main window.
+Replaces the legacy 310x218 frameless HUD pod (now superseded by the native
+GNOME Shell top-bar indicator) with a clean, resizable Adwaita tabbed window:
+- Dialogue (live conversation history)
+- Mind (reflections & second thoughts)
+- Dreams (sleep consolidation sessions)
+- Settings (Desktop Integration, HAL 9000 System Prompt, Models, Audio, etc.)
+
+Closing the window hides it while keeping HAL 9000 and its GNOME top-bar
+indicator running in the background. F9 or left-clicking the top-bar indicator
+toggles visibility.
 """
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import gi
+
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk, Adw, Gio, GLib, Gdk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .dialogue import DialogueView
 from .dreams import DreamsView
-from .home import HomeView
 from .mind import MindView
 from .settings import SettingsView
 from ..ipc.client import IpcClient
 from ..ipc.protocol import IpcMessage, MessageType
 
 
-class HalTabWindow(Gtk.Window):
-    """Fully resizable auxiliary window displaying a specific tab (Comms, Mind, Setup)."""
+class HalWindow(Adw.ApplicationWindow):
+    """Native resizable GTK4/Adwaita tabbed window for HAL 9000."""
 
-    def __init__(
-        self,
-        title: str,
-        child_widget: Gtk.Widget,
-        parent_window: Optional[Gtk.Window] = None,
-        application: Optional[Gtk.Application] = None,
-        default_size: tuple[int, int] = (480, 520),
-    ):
-        super().__init__(application=application, title=f"HAL 9000 — {title}")
-        if parent_window is not None:
-            self.set_transient_for(parent_window)
-        self.set_resizable(True)
-        self.set_default_size(default_size[0], default_size[1])
-        self.add_css_class("hal-aux-window")
-
-        header = Gtk.HeaderBar()
-        header.set_show_title_buttons(True)
-        self.set_titlebar(header)
-
-        self.set_child(child_widget)
-        self.connect("close-request", self._on_close)
-
-    def _on_close(self, *_) -> bool:
-        self.set_visible(False)
-        return True
-
-
-class HalWindow(Gtk.Window):
-    """Fixed 310x218 non-resizable instrument window matching user specification."""
-
-    def __init__(self, app: Gtk.Application, client: IpcClient):
+    def __init__(self, app: Adw.Application, client: IpcClient):
         super().__init__(application=app, title="HAL 9000")
         self.client = client
+        self.set_default_size(760, 740)
+        self.set_resizable(True)
 
-        # Fixed, non-resizable 310x218 window
-        self.set_resizable(False)
-        self.set_default_size(310, 218)
-        self.set_decorated(False)  # Frameless HUD pod matching reference image
-        self.add_css_class("hal-main-window")
-
-        # Draggable window handle wrapper
-        win_handle = Gtk.WindowHandle()
-
-        # Home View (Exact 310x218 pixel layout)
-        self.home_view = HomeView(
-            send_cmd=self._send_command,
-            on_open_tab=self._open_tab,
-            on_close_ui=self.hide_panel,
-        )
-        win_handle.set_child(self.home_view)
-        self.set_child(win_handle)
-
-        # Child view widgets for auxiliary resizable windows
+        # Views
         self.dialogue_view = DialogueView(send_cmd=self._send_command)
         self.mind_view = MindView(send_cmd=self._send_command)
         self.dreams_view = DreamsView(send_cmd=self._send_command)
         self.settings_view = SettingsView(send_cmd=self._send_command)
 
-        # Tab windows dictionary
-        self._tab_windows: Dict[str, HalTabWindow] = {}
+        # Stack & Switcher
+        self.stack = Adw.ViewStack()
+        self._add_tab(self.dialogue_view, "dialogue", "Dialogue", "mail-unread-symbolic")
+        self._add_tab(self.mind_view, "mind", "Mind", "system-search-symbolic")
+        self._add_tab(self.dreams_view, "dreams", "Dreams", "weather-clear-night-symbolic")
+        self._add_tab(self.settings_view, "settings", "Settings", "emblem-system-symbolic")
 
-        # Intercept close-request to hide instead of terminate
+        switcher = Adw.ViewSwitcher()
+        switcher.set_stack(self.stack)
+        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+
+        # HeaderBar with live status badge
+        header = Adw.HeaderBar()
+        header.set_title_widget(switcher)
+
+        self._status_badge = Gtk.Label(label="Stopped")
+        self._status_badge.add_css_class("dim-label")
+        self._status_badge.set_margin_start(8)
+        header.pack_start(self._status_badge)
+
+        toolbar_view = Adw.ToolbarView()
+        toolbar_view.add_top_bar(header)
+        toolbar_view.set_content(self.stack)
+        self.set_content(toolbar_view)
+
+        # Hide on close instead of terminating the app/daemon
         self.connect("close-request", self._on_close_request)
 
         # Key controller for F9 toggle & Esc to hide
@@ -100,66 +80,46 @@ class HalWindow(Gtk.Window):
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
-        # Load Custom Space Odyssey CSS
-        self._load_css()
+    def _add_tab(self, widget: Gtk.Widget, name: str, title: str, icon_name: str) -> None:
+        page = self.stack.add_titled(widget, name, title)
+        page.set_icon_name(icon_name)
 
-    def _load_css(self) -> None:
-        css_file = Path(__file__).parent / "style.css"
-        if css_file.exists():
-            provider = Gtk.CssProvider()
-            provider.load_from_path(str(css_file))
-            display = Gdk.Display.get_default()
-            if display:
-                Gtk.StyleContext.add_provider_for_display(
-                    display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-                )
+    def select_tab(self, tab_name: str) -> None:
+        if tab_name in ("dialogue", "mind", "dreams", "settings"):
+            self.stack.set_visible_child_name(tab_name)
 
-    def _open_tab(self, tab_name: str) -> None:
-        """Open or present a fully resizable tab window."""
-        if tab_name not in self._tab_windows:
-            if tab_name == "dialogue":
-                w = HalTabWindow("Communications", self.dialogue_view, self)
-            elif tab_name == "mind":
-                w = HalTabWindow("Cognitive Mind", self.mind_view, self)
-            elif tab_name == "settings":
-                w = HalTabWindow(
-                    "Setup & Config",
-                    self.settings_view,
-                    parent_window=None,
-                    application=self.get_application(),
-                    default_size=(640, 740),
-                )
-            elif tab_name == "dreams":
-                w = HalTabWindow("Sleep Consolidation", self.dreams_view, self)
-            else:
-                return
-            self._tab_windows[tab_name] = w
+    def set_connected(self, connected: bool) -> None:
+        self._status_badge.set_text("Connected" if connected else "Stopped")
 
-        tab_win = self._tab_windows[tab_name]
-        tab_win.set_visible(True)
-        tab_win.present()
+    def update_status(self, status: Dict[str, Any]) -> None:
+        if not status.get("enabled", True):
+            self._status_badge.set_text("Disabled")
+        elif status.get("is_sleeping", False):
+            self._status_badge.set_text("Sleeping")
+        elif status.get("is_thinking", False):
+            self._status_badge.set_text("Thinking")
+        elif status.get("is_speaking", False):
+            self._status_badge.set_text("Speaking")
+        elif status.get("mic_enabled", True):
+            self._status_badge.set_text("Listening")
+        else:
+            self._status_badge.set_text("Ready (Mic off)")
 
-    def _send_command(self, cmd_type: str, payload: Dict[str, Any]) -> None:
-        self.client.send_command(cmd_type, payload)
+    def _send_command(self, msg_type: Any, payload: Optional[Dict[str, Any]] = None) -> None:
+        self.client.send_command(msg_type, payload or {})
 
-    def _on_key_pressed(self, controller, keyval, keycode, state) -> bool:
-        if keyval == Gdk.KEY_F9:
-            self.toggle_visibility()
-            return True
-        elif keyval == Gdk.KEY_Escape:
-            self.hide_panel()
+    def _on_close_request(self, *_) -> bool:
+        self.set_visible(False)
+        return True
+
+    def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if keyval in (Gdk.KEY_F9, Gdk.KEY_Escape):
+            self.set_visible(False)
             return True
         return False
 
-    def _on_close_request(self, window) -> bool:
-        self.hide_panel()
-        return True
-
-    def hide_panel(self) -> None:
-        self.set_visible(False)
-
     def toggle_visibility(self) -> None:
-        if self.get_visible():
+        if self.is_visible():
             self.set_visible(False)
         else:
             self.set_visible(True)
@@ -167,28 +127,22 @@ class HalWindow(Gtk.Window):
 
 
 class HalGuiApp(Adw.Application):
-    """Gtk.Application supporting single-instance activation and --toggle CLI flag."""
+    """Single-instance Adwaita desktop application for HAL 9000."""
 
-    def __init__(self, application_id: str = "com.canonical.hal9000.inside.gui"):
+    def __init__(self):
         super().__init__(
-            application_id=application_id,
+            application_id="com.canonical.hal9000.gui",
             flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
         )
         self.window: Optional[HalWindow] = None
         self.client = IpcClient(
             on_event=self._on_ipc_event,
-            on_connected=self._on_ipc_connected,
-            on_disconnected=self._on_ipc_disconnected,
+            on_connect=self._on_ipc_connected,
+            on_disconnect=self._on_ipc_disconnected,
         )
-
-        # Add quit_gui action
-        quit_action = Gio.SimpleAction.new("quit_gui", None)
-        quit_action.connect("activate", lambda *_: self.quit())
-        self.add_action(quit_action)
 
     def do_startup(self) -> None:
         Adw.Application.do_startup(self)
-        # Register custom asset paths and application icon
         try:
             display = Gdk.Display.get_default()
             if display:
@@ -196,7 +150,7 @@ class HalGuiApp(Adw.Application):
                 asset_dir = Path(__file__).parent / "assets"
                 if asset_dir.exists():
                     theme.add_search_path(str(asset_dir))
-                user_icons = Path.home() / ".local" / "share" / "icons" / "hicolor"
+                user_icons = Path.home() / ".local/share/icons/hicolor"
                 if user_icons.exists():
                     theme.add_search_path(str(user_icons))
         except Exception:
@@ -224,8 +178,9 @@ class HalGuiApp(Adw.Application):
             self.window = HalWindow(self, self.client)
 
         if open_settings:
-            # Open ONLY the standalone native Adwaita Settings window (not the 310x218 HUD)
-            self.window._open_tab("settings")
+            self.window.select_tab("settings")
+            self.window.set_visible(True)
+            self.window.present()
         elif toggle:
             self.window.toggle_visibility()
         else:
@@ -239,27 +194,30 @@ class HalGuiApp(Adw.Application):
 
     def _on_ipc_connected(self) -> None:
         if self.window:
-            self.window.home_view.set_connected(True)
+            GLib.idle_add(self.window.set_connected, True)
             self.client.send_command(MessageType.CMD_GET_SNAPSHOT, {})
 
     def _on_ipc_disconnected(self) -> None:
         if self.window:
-            self.window.home_view.set_connected(False)
+            GLib.idle_add(self.window.set_connected, False)
 
     def _on_ipc_event(self, msg: IpcMessage) -> None:
         if not self.window:
             return
+        GLib.idle_add(self._apply_ipc_event_on_main, msg)
+
+    def _apply_ipc_event_on_main(self, msg: IpcMessage) -> bool:
+        if not self.window:
+            return False
 
         m_type = msg.type
         payload = msg.payload
 
         if m_type == MessageType.SNAPSHOT:
             status = payload.get("status", {})
-            self.window.home_view.update_status(status)
-            mood = payload.get("mood", {})
-            self.window.home_view.update_mood(mood)
-            dialogue_history = payload.get("dialogue", [])
-            for turn in dialogue_history:
+            if isinstance(status, dict):
+                self.window.update_status(status)
+            for turn in payload.get("dialogue", []):
                 self.window.dialogue_view.add_turn(turn)
             mind_events = payload.get("mind", [])
             self.window.mind_view.set_second_thoughts(mind_events)
@@ -269,33 +227,25 @@ class HalGuiApp(Adw.Application):
                 self.window.dreams_view.add_sleep_session(d)
 
         elif m_type == MessageType.EVT_STATUS:
-            self.window.home_view.update_status(payload)
-
-        elif m_type == MessageType.EVT_MOOD:
-            self.window.home_view.update_mood(payload)
-
-        elif m_type == MessageType.EVT_AMPLITUDE:
-            amp = float(payload.get("amp", 0.0))
-            self.window.home_view.lens.set_amplitude(amp)
-
-        elif m_type == MessageType.EVT_AUDIO_METER:
-            self.window.home_view.update_audio_meter(payload)
+            self.window.update_status(payload)
 
         elif m_type == MessageType.EVT_DIALOGUE:
             self.window.dialogue_view.add_turn(payload)
 
         elif m_type == MessageType.EVT_MIND:
             self.window.mind_view.add_event(payload)
-            self.window.home_view.update_cognitive_activity(payload)
 
         elif m_type == MessageType.EVT_DREAM:
             self.window.dreams_view.add_sleep_session(payload)
+
+        return False
 
 
 def main(argv: Optional[list] = None) -> int:
     """Entrypoint for hal9000-inside gui."""
     app = HalGuiApp()
     return app.run(argv or sys.argv)
+
 
 if __name__ == "__main__":
     sys.exit(main())
