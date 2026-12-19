@@ -29,6 +29,7 @@ from gi.repository import Gtk, Adw, GLib
 from ..config import load_config, get_default_config
 from ..desktop_integration import get_gnome_extension_status
 from ..ipc.protocol import MessageType
+from .mcp_settings import McpServersSettingsGroup
 
 
 def _load_default_system_prompt() -> str:
@@ -106,6 +107,7 @@ class SettingsView(Gtk.Box):
         # Populate Setting Groups
         self._build_desktop_integration_group()
         self._build_prompt_group()
+        self._build_mcp_servers_group()
         self._build_models_group()
         self._build_audio_group()
         self._build_dialogue_group()
@@ -269,6 +271,10 @@ class SettingsView(Gtk.Box):
         group.add(file_row)
 
         self.pref_page.add(group)
+
+    def _build_mcp_servers_group(self) -> None:
+        self._mcp_group = McpServersSettingsGroup(self)
+        self.pref_page.add(self._mcp_group.group)
 
     def _build_models_group(self) -> None:
         llm_cfg = self._effective_config.get("engine", {}).get("llm", {})
@@ -566,6 +572,7 @@ class SettingsView(Gtk.Box):
             parent.set_child(self.pref_page)
             self._build_desktop_integration_group()
             self._build_prompt_group()
+            self._build_mcp_servers_group()
             self._build_models_group()
             self._build_audio_group()
             self._build_dialogue_group()
