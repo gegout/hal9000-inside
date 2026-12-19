@@ -35,10 +35,12 @@ PANEL_ALLOWED_EVENTS = frozenset({
     MessageType.EVT_PLAYBACK_AMPLITUDE.value,
 })
 
-# Commands forbidden over the telemetry-only panel socket (e.g. reading raw config/keys).
+# Commands forbidden over the telemetry-only panel socket (e.g. reading raw config/keys or chat text).
 PANEL_FORBIDDEN_COMMANDS = frozenset({
     MessageType.CMD_GET_CONFIG.value,
     MessageType.CMD_INJECT_UTTERANCE.value,
+    MessageType.CMD_SEND_CHAT_MESSAGE.value,
+    MessageType.CMD_GET_CHAT_HISTORY.value,
 })
 
 

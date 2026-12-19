@@ -236,6 +236,8 @@ def cmd_gui(args):
         gui_args.append("--toggle")
     if getattr(args, "open_settings", False):
         gui_args.append("--open-settings")
+    if getattr(args, "silent_chat", False):
+        gui_args.append("--silent-chat")
 
     if has_gi:
         from hal9000_inside.gui.app import main as gui_main
@@ -654,7 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     run_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")
     run_parser.add_argument("--sleep-after", type=float, default=2.0, help="Auto-enter sleep mode after specified minutes of silence (default: 2.0 minutes)")
-    run_parser.add_argument("--startup-mode", choices=["active", "sleeping", "disabled"], default=None, help="Initial operating state at launch: active, sleeping, or disabled")
+    run_parser.add_argument("--startup-mode", choices=["active", "sleeping", "disabled", "silent_chat"], default=None, help="Initial operating state at launch: active, sleeping, disabled, or silent_chat")
     run_parser.add_argument("--remote-deadline", type=float, default=8.0, help="Remote request deadline in seconds before local fallback (default: 8.0s)")
 
     # GPU options for run
@@ -690,9 +692,14 @@ def build_parser() -> argparse.ArgumentParser:
     local_intel_group.add_argument("--no-intel", dest="no_intel", action="store_true", default=None, help="Disable Intel GPU acceleration")
 
     # gui parser
-    gui_parser = subparsers.add_parser("gui", help="Open or toggle the HAL 9000 desktop instrument interface")
+    gui_parser = subparsers.add_parser("gui", help="Open or toggle the HAL 9000 desktop interface")
     gui_parser.add_argument("--toggle", "-t", action="store_true", help="Toggle visibility of the existing GUI window")
     gui_parser.add_argument("--open-settings", action="store_true", help="Open HAL 9000 directly to the Settings window")
+    gui_parser.add_argument("--silent-chat", action="store_true", help="Open or raise the single-instance Silent Chat window")
+
+    # chat CLI recovery parser
+    chat_parser = subparsers.add_parser("chat", help="Open Silent Chat or exit Silent Chat mode to restore voice")
+    chat_parser.add_argument("--exit", dest="exit_silent", action="store_true", help="Explicitly exit Silent Chat mode and restore prior audio settings")
 
     return parser
 
@@ -717,6 +724,31 @@ def main():
         sys.exit(cmd_runlocal(args))
     elif args.command == "gui":
         sys.exit(cmd_gui(args))
+    elif args.command == "chat":
+        if getattr(args, "exit_silent", False):
+            import asyncio as _asyncio, json as _json
+            from hal9000_inside.ipc.protocol import IpcMessage, MessageType, get_default_ipc_socket_path
+            async def _exit_chat() -> int:
+                sock = get_default_ipc_socket_path()
+                if not sock.exists():
+                    print("HAL 9000 is not running.")
+                    return 1
+                r, w = await _asyncio.open_unix_connection(str(sock))
+                await r.readline()
+                await r.readline()
+                w.write(IpcMessage(MessageType.CMD_EXIT_SILENT_CHAT, {}).serialize())
+                await w.drain()
+                ack = _json.loads((await _asyncio.wait_for(r.readline(), 3.0)).decode())
+                w.close()
+                await w.wait_closed()
+                print("Silent Chat exited; audio settings restored." if not ack.get("payload", {}).get("silent_chat_active") else "Silent Chat still active.")
+                return 0
+            sys.exit(_asyncio.run(_exit_chat()))
+        else:
+            args.toggle = False
+            args.open_settings = False
+            args.silent_chat = True
+            sys.exit(cmd_gui(args))
     else:
         parser.print_help()
 

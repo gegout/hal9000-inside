@@ -146,6 +146,13 @@ function resolveIndicatorState(st) {
         return 'disabled';
     if (st.is_sleeping)
         return 'sleeping';
+    if (st.silent_chat_active) {
+        if (st.is_researching)
+            return 'researching';
+        if (st.is_thinking)
+            return 'thinking';
+        return 'silent_chat';
+    }
     if (st.is_speaking)
         return 'speaking';
     if (st.user_speech_active && st.mic_capturing)
@@ -162,6 +169,8 @@ function resolveIndicatorState(st) {
 function stateDisplayLabel(resolved, st) {
     if (!st.connected)
         return 'Stopped';
+    if (st.silent_chat_active && resolved !== 'disabled' && resolved !== 'sleeping')
+        return 'Silent chat active';
     switch (resolved) {
     case 'disabled':
         return 'Disabled';
@@ -173,6 +182,8 @@ function stateDisplayLabel(resolved, st) {
         return 'Researching';
     case 'thinking':
         return 'Thinking';
+    case 'silent_chat':
+        return 'Silent chat active';
     case 'listening':
         return st.user_speech_active ? 'Listening (speech)' : 'Listening';
     default:
@@ -181,7 +192,7 @@ function stateDisplayLabel(resolved, st) {
 }
 
 function stateStatusDotClass(resolved, connected) {
-    if (!connected || resolved === 'disabled')
+    if (!connected || resolved === 'disabled' || resolved === 'silent_chat')
         return 'hal-dot-grey';
     if (resolved === 'sleeping' || resolved === 'thinking')
         return 'hal-dot-amber';
@@ -460,6 +471,8 @@ class Hal9000Indicator extends PanelMenu.Button {
             is_speaking: false,
             is_thinking: false,
             is_researching: false,
+            silent_chat_active: false,
+            chat_streaming: false,
             user_speech_active: false,
             turn_id: 0,
             task_revision: 0,
@@ -719,6 +732,9 @@ class Hal9000Indicator extends PanelMenu.Button {
         case 'researching':
             this._drawResearchingDots(cr, w, h, opacity, nowMs);
             break;
+        case 'silent_chat':
+            this._drawSilentChatIcon(cr, w, h, opacity, nowMs);
+            break;
         case 'sleeping':
         case 'disabled':
         default:
@@ -903,6 +919,46 @@ class Hal9000Indicator extends PanelMenu.Button {
     // Animation Loop (30 FPS max, stops automatically when settled/static)
     // -------------------------------------------------------------------------
 
+    _drawSilentChatIcon(cr, w, h, opacity, nowMs) {
+        // White symbolic speech-bubble icon (with subtle streaming dot animation when generating)
+        const cx = w / 2.0;
+        const cy = h / 2.0 - 0.5;
+        const bw = 13.5;
+        const bh = 9.5;
+        const x0 = cx - bw / 2.0;
+        const y0 = cy - bh / 2.0;
+        const rad = 2.4;
+
+        cr.save();
+        cr.setSourceRGBA(1.0, 1.0, 1.0, 0.94 * opacity);
+        cr.setLineWidth(1.4);
+        cr.newSubPath();
+        cr.arc(x0 + bw - rad, y0 + rad, rad, -Math.PI / 2, 0);
+        cr.arc(x0 + bw - rad, y0 + bh - rad, rad, 0, Math.PI / 2);
+        cr.lineTo(x0 + 5.2, y0 + bh);
+        cr.lineTo(x0 + 2.6, y0 + bh + 2.6);
+        cr.lineTo(x0 + 2.6, y0 + bh);
+        cr.arc(x0 + rad, y0 + bh - rad, rad, Math.PI / 2, Math.PI);
+        cr.arc(x0 + rad, y0 + rad, rad, Math.PI, Math.PI * 1.5);
+        cr.closePath();
+        cr.stroke();
+
+        // Subtle streaming dots inside bubble when chat is actively streaming text
+        if (this._state.chat_streaming) {
+            const phase = this._animationsEnabled ? ((nowMs % 900.0) / 900.0) * 3.0 : 1.0;
+            for (let i = 0; i < 3; i++) {
+                const dx = cx + (i - 1) * 3.2;
+                let d = Math.abs(phase - i);
+                d = Math.min(d, 3.0 - d);
+                const a = (0.35 + 0.65 * Math.max(0.0, 1.0 - d)) * opacity;
+                cr.setSourceRGBA(1.0, 1.0, 1.0, a);
+                cr.arc(dx, cy, 1.05, 0, Math.PI * 2);
+                cr.fill();
+            }
+        }
+        cr.restore();
+    }
+
     _needsAnimationTick() {
         if (this._destroyed)
             return false;
@@ -913,6 +969,8 @@ class Hal9000Indicator extends PanelMenu.Button {
         if (!this._animationsEnabled)
             return false;
         if (this._resolvedState === 'thinking' || this._resolvedState === 'researching' || this._resolvedState === 'speaking')
+            return true;
+        if (this._resolvedState === 'silent_chat' && this._state.chat_streaming)
             return true;
         if (this._resolvedState === 'listening' && (this._micLevel > 0.005 || this._micDisplayLevel > 0.005))
             return true;
@@ -993,7 +1051,11 @@ class Hal9000Indicator extends PanelMenu.Button {
         }
 
         // 5. Continuous cyclic states
-        if (this._animationsEnabled && (this._resolvedState === 'thinking' || this._resolvedState === 'researching'))
+        if (this._animationsEnabled && (
+            this._resolvedState === 'thinking' ||
+            this._resolvedState === 'researching' ||
+            (this._resolvedState === 'silent_chat' && this._state.chat_streaming)
+        ))
             redrawActivity = true;
 
         if (redrawLens)
@@ -1013,13 +1075,23 @@ class Hal9000Indicator extends PanelMenu.Button {
     // Quick-Control Menu (preserved 100% with live Doctor checks)
     // -------------------------------------------------------------------------
 
-    _makeSwitchRow(iconFile, label, onToggled) {
+    _makeSwitchRow(iconFile, label, onToggled, {lockable = false} = {}) {
         const item = new PopupMenu.PopupSwitchMenuItem(label, false);
+        let lockIcon = null;
+        if (lockable) {
+            lockIcon = new St.Icon({
+                gicon: this._getIcon('hal-lock-symbolic.svg'),
+                style_class: 'hal-lock-icon',
+                visible: false,
+            });
+            item.insert_child_at_index(lockIcon, 1);
+        }
         const icon = new St.Icon({
             gicon: this._getIcon(iconFile),
             style_class: 'popup-menu-icon',
         });
-        item.insert_child_at_index(icon, 1);
+        item.insert_child_at_index(icon, lockable ? 2 : 1);
+        item._lockIcon = lockIcon;
         item.connect('toggled', (_item, state) => {
             if (this._syncingSwitches)
                 return;
@@ -1120,20 +1192,48 @@ class Hal9000Indicator extends PanelMenu.Button {
         headerItem.add_child(headerBox);
         this.menu.addMenuItem(headerItem);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        // Prominent full-width pale-orange Silent Chat / Show chat CTA button
+        const chatCtaItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._chatCtaBtn = new St.Button({
+            style_class: 'hal-chat-cta-btn',
+            x_expand: true,
+            can_focus: true,
+        });
+        const chatCtaBox = new St.BoxLayout({
+            style_class: 'hal-chat-cta-box',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        const chatCtaIcon = new St.Icon({
+            gicon: this._getIcon('hal-chat-symbolic.svg'),
+            style_class: 'popup-menu-icon',
+        });
+        this._chatCtaLabel = new St.Label({
+            text: 'Silent Chat',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        chatCtaBox.add_child(chatCtaIcon);
+        chatCtaBox.add_child(this._chatCtaLabel);
+        this._chatCtaBtn.set_child(chatCtaBox);
+        this._chatCtaBtn.connect('clicked', () => {
+            this.menu.close();
+            this._onSilentChatClicked();
+        });
+        chatCtaItem.add_child(this._chatCtaBtn);
+        this.menu.addMenuItem(chatCtaItem);
 
         this._enabledSwitch = this._makeSwitchRow('hal-power-symbolic.svg', 'Enabled', state => {
             this._ipc.sendCommand('CMD_SET_ENABLED', {enabled: state});
         });
         this._muteSwitch = this._makeSwitchRow('hal-speaker-muted-symbolic.svg', 'Mute speaker', state => {
             this._ipc.sendCommand('CMD_SET_MUTE', {muted: state});
-        });
+        }, {lockable: true});
         this._micSwitch = this._makeSwitchRow('hal-mic-on-symbolic.svg', 'Microphone', state => {
             this._ipc.sendCommand('CMD_SET_MIC_ENABLED', {enabled: state, mic_enabled: state});
-        });
+        }, {lockable: true});
         this._pttSwitch = this._makeSwitchRow('hal-ptt-symbolic.svg', 'Push-to-talk', state => {
             this._ipc.sendCommand('CMD_TOGGLE_PTT', {active: state});
-        });
+        }, {lockable: true});
         this._sleepSwitch = this._makeSwitchRow('hal-sleep-symbolic.svg', 'Sleep', state => {
             this._ipc.sendCommand(state ? 'CMD_ENTER_SLEEP' : 'CMD_WAKE_UP', {});
         });
@@ -1143,6 +1243,22 @@ class Hal9000Indicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._micSwitch);
         this.menu.addMenuItem(this._pttSwitch);
         this.menu.addMenuItem(this._sleepSwitch);
+
+        // Audio restriction explanation & recovery action shown when Silent Chat is active
+        this._audioLockedItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._audioLockedLabel = new St.Label({
+            text: 'Audio off while chat is open',
+            style_class: 'hal-audio-locked-caption',
+        });
+        this._audioLockedItem.add_child(this._audioLockedLabel);
+        this._audioLockedItem.visible = false;
+        this.menu.addMenuItem(this._audioLockedItem);
+
+        this._restoreVoiceItem = this._makeActionRow('hal-speaker-on-symbolic.svg', 'Exit Silent Chat (Restore voice)', () => {
+            this._ipc.sendCommand('CMD_EXIT_SILENT_CHAT', {});
+        });
+        this._restoreVoiceItem.visible = false;
+        this.menu.addMenuItem(this._restoreVoiceItem);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
@@ -1259,6 +1375,18 @@ class Hal9000Indicator extends PanelMenu.Button {
             spawnDetached(['/bin/bash', '-lc', `source ~/.bashrc 2>/dev/null || true; exec "${bin}" run`]);
     }
 
+    _onSilentChatClicked() {
+        const bin = resolveHalBinary();
+        if (!bin)
+            return;
+        if (!this._state.connected) {
+            // Start HAL directly in Silent Chat mode without ever briefly activating mic/speech
+            spawnDetached(['/bin/bash', '-lc', `source ~/.bashrc 2>/dev/null || true; "${bin}" run --startup-mode silent_chat & sleep 1; exec "${bin}" gui --silent-chat`]);
+            return;
+        }
+        spawnDetached([bin, 'gui', '--silent-chat']);
+    }
+
     _runDoctorCheck() {
         if (this._destroyed || this._doctorRunning)
             return;
@@ -1319,6 +1447,8 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._state.is_speaking = false;
         this._state.is_thinking = false;
         this._state.is_researching = false;
+        this._state.silent_chat_active = false;
+        this._state.chat_streaming = false;
         this._state.user_speech_active = false;
         this._state.mic_capturing = false;
         this._state.health = {
@@ -1388,6 +1518,10 @@ class Hal9000Indicator extends PanelMenu.Button {
             this._state.is_thinking = status.is_thinking;
         if (typeof status.is_researching === 'boolean')
             this._state.is_researching = status.is_researching;
+        if (typeof status.silent_chat_active === 'boolean')
+            this._state.silent_chat_active = status.silent_chat_active;
+        if (typeof status.chat_streaming === 'boolean')
+            this._state.chat_streaming = status.chat_streaming;
         if (typeof status.user_speech_active === 'boolean')
             this._state.user_speech_active = status.user_speech_active;
 
@@ -1522,8 +1656,17 @@ class Hal9000Indicator extends PanelMenu.Button {
         const connected = this._state.connected;
         const disabled = this._resolvedState === 'disabled';
         const sleeping = this._resolvedState === 'sleeping';
+        const silentChat = connected && this._state.silent_chat_active;
 
         this.visible = !connected || d.top_bar_enabled !== false;
+
+        // Prominent Chat CTA button text
+        if (!connected)
+            this._chatCtaLabel.text = 'Start in Silent Chat';
+        else if (silentChat)
+            this._chatCtaLabel.text = 'Show chat';
+        else
+            this._chatCtaLabel.text = 'Silent Chat';
 
         // Individual indicator visibility preferences (keep fixed geometry when shown)
         this._lensCanvas.visible = d.show_lens !== false;
@@ -1534,7 +1677,7 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._healthDot.visible = d.show_health !== false;
 
         // Speaker icon (immediate — never delayed)
-        const speakerMuted = disabled || this._state.is_muted;
+        const speakerMuted = disabled || silentChat || this._state.is_muted;
         this._speakerIcon.gicon = this._getIcon(
             speakerMuted ? 'hal-speaker-muted-symbolic.svg' : 'hal-speaker-on-symbolic.svg'
         );
@@ -1543,8 +1686,8 @@ class Hal9000Indicator extends PanelMenu.Button {
             : (sleeping || speakerMuted ? 'hal-status-icon hal-status-icon-dim' : 'hal-status-icon');
 
         // Microphone icon (immediate — reflects actual capture & privacy state)
-        const micCapturing = !disabled && !sleeping && this._state.mic_enabled && this._state.mic_capturing;
-        const micOff = disabled || sleeping || !this._state.mic_enabled;
+        const micCapturing = !disabled && !sleeping && !silentChat && this._state.mic_enabled && this._state.mic_capturing;
+        const micOff = disabled || sleeping || silentChat || !this._state.mic_enabled;
         this._micIcon.gicon = this._getIcon(
             micOff ? 'hal-mic-off-symbolic.svg' : 'hal-mic-on-symbolic.svg'
         );
@@ -1565,24 +1708,33 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._menuStatusLabel.text = statusText;
         this._menuStatusDot.style_class = `hal-status-dot ${stateStatusDotClass(this._resolvedState, connected)}`;
 
-        // Sync menu switches cleanly
+        // Sync menu switches & lock icons cleanly
         this._syncingSwitches = true;
         try {
             this._enabledSwitch.setToggleState(connected && this._state.enabled);
-            this._muteSwitch.setToggleState(this._state.is_muted);
-            this._micSwitch.setToggleState(connected && this._state.mic_enabled);
-            this._pttSwitch.setToggleState(connected && this._state.ptt_active);
+            this._muteSwitch.setToggleState(silentChat ? true : this._state.is_muted);
+            this._micSwitch.setToggleState(silentChat ? false : (connected && this._state.mic_enabled));
+            this._pttSwitch.setToggleState(silentChat ? false : (connected && this._state.ptt_active));
             this._sleepSwitch.setToggleState(sleeping);
 
             this._enabledSwitch.reactive = connected;
-            this._muteSwitch.reactive = connected;
-            this._micSwitch.reactive = connected;
-            this._pttSwitch.reactive = connected;
+            this._muteSwitch.reactive = connected && !silentChat;
+            this._micSwitch.reactive = connected && !silentChat;
+            this._pttSwitch.reactive = connected && !silentChat;
             this._sleepSwitch.reactive = connected;
+
+            if (this._muteSwitch._lockIcon)
+                this._muteSwitch._lockIcon.visible = silentChat;
+            if (this._micSwitch._lockIcon)
+                this._micSwitch._lockIcon.visible = silentChat;
+            if (this._pttSwitch._lockIcon)
+                this._pttSwitch._lockIcon.visible = silentChat;
         } finally {
             this._syncingSwitches = false;
         }
 
+        this._audioLockedItem.visible = silentChat;
+        this._restoreVoiceItem.visible = silentChat;
         this._quitItem.visible = connected;
         this._startItem.visible = !connected;
 
@@ -1634,20 +1786,21 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._state.connected = true;
         this._state.enabled = stateName !== 'disabled';
         this._state.is_sleeping = stateName === 'sleeping';
+        this._state.silent_chat_active = stateName === 'silent_chat';
+        this._state.chat_streaming = false;
         this._state.is_speaking = stateName === 'speaking';
         this._state.is_thinking = stateName === 'thinking';
         this._state.is_researching = stateName === 'researching';
         this._state.user_speech_active = stateName === 'listening';
-        this._state.mic_enabled = stateName !== 'disabled' && stateName !== 'sleeping';
+        this._state.mic_enabled = stateName !== 'disabled' && stateName !== 'sleeping' && stateName !== 'silent_chat';
         this._state.mic_capturing = stateName === 'listening';
-        this._state.is_muted = stateName === 'disabled';
+        this._state.is_muted = stateName === 'disabled' || stateName === 'silent_chat';
         this._state.health = {overall: stateName === 'disabled' ? 'unknown' : health, subsystems: {}};
         this._micLevel = micLevel;
         this._micDisplayLevel = micLevel;
         this._playbackLevel = playbackLevel;
         this._playbackDisplayLevel = playbackLevel;
         this._renderAll();
-        // Snap transitions immediately for static screenshot capture
         this._crossfadeAlpha = 1.0;
         this._lensBrightness = this._lensTargetBrightness;
         this._queueCanvasRedraw();

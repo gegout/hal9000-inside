@@ -22,6 +22,7 @@ class IndicatorState(str, enum.Enum):
     LISTENING = "listening"
     RESEARCHING = "researching"
     THINKING = "thinking"
+    SILENT_CHAT = "silent_chat"
     IDLE = "idle"
 
 
@@ -36,6 +37,8 @@ class IndicatorSnapshot:
     ptt_ready: bool
     foreground_thinking: bool
     foreground_researching: bool
+    silent_chat_active: bool
+    chat_streaming: bool
     turn_id: int
     task_revision: int
 
@@ -50,6 +53,8 @@ class IndicatorSnapshot:
             "ptt_ready": self.ptt_ready,
             "is_thinking": self.foreground_thinking,
             "is_researching": self.foreground_researching,
+            "silent_chat_active": self.silent_chat_active,
+            "chat_streaming": self.chat_streaming,
             "turn_id": self.turn_id,
             "task_revision": self.task_revision,
         }
@@ -67,6 +72,8 @@ class IndicatorStateResolver:
         self.ptt_ready: bool = False
         self.foreground_thinking: bool = False
         self.foreground_researching: bool = False
+        self.silent_chat_active: bool = False
+        self.chat_streaming: bool = False
         self.turn_id: int = 0
         self.task_revision: int = 0
         self._active_research_turn: Optional[int] = None
@@ -77,6 +84,13 @@ class IndicatorStateResolver:
             return IndicatorState.DISABLED
         if self.sleeping:
             return IndicatorState.SLEEPING
+        if self.silent_chat_active:
+            # Never display speaking or listening activity during Silent Chat
+            if self.foreground_researching:
+                return IndicatorState.RESEARCHING
+            if self.foreground_thinking:
+                return IndicatorState.THINKING
+            return IndicatorState.SILENT_CHAT
         if self.speaking:
             return IndicatorState.SPEAKING
         if self.user_speech_active and self.mic_capturing:
@@ -100,9 +114,28 @@ class IndicatorStateResolver:
             ptt_ready=self.ptt_ready,
             foreground_thinking=self.foreground_thinking,
             foreground_researching=self.foreground_researching,
+            silent_chat_active=self.silent_chat_active,
+            chat_streaming=self.chat_streaming,
             turn_id=self.turn_id,
             task_revision=self.task_revision,
         )
+
+    def set_silent_chat(self, active: bool) -> IndicatorState:
+        self.silent_chat_active = bool(active)
+        if self.silent_chat_active:
+            self.speaking = False
+            self.user_speech_active = False
+            self.mic_capturing = False
+            self.ptt_ready = False
+        else:
+            self.chat_streaming = False
+        return self.resolve()
+
+    def set_chat_streaming(self, streaming: bool) -> IndicatorState:
+        self.chat_streaming = bool(streaming) and self.silent_chat_active and self.enabled and not self.sleeping
+        if self.chat_streaming:
+            self.foreground_thinking = False
+        return self.resolve()
 
     # --- Authoritative state transitions ---
 

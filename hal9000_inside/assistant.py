@@ -149,10 +149,15 @@ class Hal9000Assistant:
         self.desktop_config: Dict[str, Any] = dict(self.config.get("desktop", {}))
         eff_startup_mode = (startup_mode or self.desktop_config.get("startup_mode") or "active").strip().lower()
         self.enabled: bool = (eff_startup_mode != "disabled")
-        self.mic_enabled: bool = True
+        start_in_silent_chat = (eff_startup_mode == "silent_chat")
+        self.mic_enabled: bool = not start_in_silent_chat
         self._initial_sleep: bool = (eff_startup_mode == "sleeping")
         from .audio.meter import PlaybackEnvelopeMeter, VoiceMeterNormalizer
         from .indicator_state import IndicatorStateResolver
+        from .silent_chat import SilentChatController
+        self.silent_chat = SilentChatController(start_active=start_in_silent_chat)
+        self._active_chat_task: Optional[asyncio.Task] = None
+        self._active_chat_cancel_scope: Optional[Any] = None
         self.voice_meter = VoiceMeterNormalizer(
             sensitivity=float(self.desktop_config.get("meter_sensitivity", 1.0)),
             refresh_hz=float(self.desktop_config.get("meter_refresh_hz", 20.0)),
@@ -160,8 +165,10 @@ class Hal9000Assistant:
         self.playback_meter = PlaybackEnvelopeMeter(refresh_hz=20.0)
         self.indicator_resolver = IndicatorStateResolver(
             enabled=self.enabled,
-            mic_capturing=self.mic_enabled,
+            mic_capturing=self.mic_enabled and not start_in_silent_chat,
         )
+        if start_in_silent_chat:
+            self.indicator_resolver.set_silent_chat(True)
         self._indicator_task_rev: int = 0
 
         self.local_only = bool(local_only)
@@ -793,8 +800,8 @@ class Hal9000Assistant:
                         await self.wake_from_sleep(capture_source=capture)
                         self._last_speech_time = time.monotonic()
 
-                # If HAL is disabled, never capture audio or trigger sleep/speech
-                if not self.enabled:
+                # If HAL is disabled or in Silent Chat mode, never capture audio, run VAD/STT, or trigger speech
+                if not self.enabled or self.silent_chat.active:
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
@@ -1147,6 +1154,35 @@ class Hal9000Assistant:
         mood: Optional[str] = None,
     ) -> TurnDeliveryReport:
         """Deliver a complete text string (e.g. correction, pending research, or fallback) through the single ordered StreamingSpeechPipeline."""
+        if getattr(self, "silent_chat", None) is not None and self.silent_chat.active:
+            # Authoritative Silent Chat enforcement: ZERO TTS/playback; deliver text to chat channel
+            clean = (text or "").strip()
+            if clean and hasattr(self, "ipc_server") and self.ipc_server is not None:
+                from .ipc.protocol import MessageType
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_CHAT_MESSAGE,
+                    {
+                        "role": "assistant",
+                        "text": clean,
+                        "turn_id": turn_id,
+                        "channel": "text",
+                        "route": route,
+                        "ts": time.time(),
+                    },
+                )
+            if clean and persist_turn and hasattr(self, "memory") and self.memory is not None:
+                try:
+                    self.memory.add_turn("assistant", clean, episode_id=self.current_episode_id)
+                except Exception:
+                    pass
+            return TurnDeliveryReport(
+                turn_id=turn_id,
+                turn_sequence=turn_sequence,
+                generated_full_text=clean,
+                delivered_text=clean,
+                delivery_status="completed" if clean else "not_delivered",
+            )
+
         scope = TurnCancellationScope(turn_id=turn_id, turn_sequence=turn_sequence)
         self._active_cancel_scope = scope
         timings = TurnStageTimings(user_speech_end_ns=user_speech_end_ns or time.monotonic_ns())
@@ -2985,17 +3021,22 @@ class Hal9000Assistant:
 
         self.indicator_resolver.set_enabled(bool(self.enabled))
         self.indicator_resolver.set_sleeping(bool(self.is_sleeping))
+        self.indicator_resolver.set_silent_chat(bool(self.silent_chat.active))
+        if self.silent_chat.active:
+            mic_capturing = False
+            ptt_ready = False
+            ptt_active = False
         self.indicator_resolver.set_mic_state(capturing=mic_capturing, ptt_ready=ptt_ready)
-        self.indicator_resolver.set_user_speech(bool(getattr(self, "_user_speaking_now", False)))
+        self.indicator_resolver.set_user_speech(bool(getattr(self, "_user_speaking_now", False)) and not self.silent_chat.active)
         if is_playing != self.indicator_resolver.speaking:
-            self.indicator_resolver.set_speaking(is_playing)
+            self.indicator_resolver.set_speaking(is_playing and not self.silent_chat.active)
 
         snap = self.indicator_resolver.snapshot()
         state = snap.state.value
 
         from .health import compute_health_summary
         health_summary = compute_health_summary(self)
-        is_muted = bool(getattr(self.metered_playback, "muted", False))
+        is_muted = True if self.silent_chat.active else bool(getattr(self.metered_playback, "muted", False))
 
         out = {
             "state": state,
@@ -3006,8 +3047,9 @@ class Hal9000Assistant:
             "remote_model": getattr(getattr(self.router, "remote_client", None), "model", "gemini-4-neon"),
             "muted": is_muted,
             "is_muted": is_muted,
-            "mic_enabled": bool(self.mic_enabled),
+            "mic_enabled": False if self.silent_chat.active else bool(self.mic_enabled),
             "ptt_active": ptt_active,
+            "audio_locked": bool(self.silent_chat.active),
             "health": health_summary,
             "desktop": dict(self.desktop_config),
         }
@@ -3149,11 +3191,12 @@ class Hal9000Assistant:
         payload = getattr(msg, "payload", {})
 
         if m_type == MessageType.CMD_SET_MUTE:
+            if self.silent_chat.is_audio_locked():
+                return {"locked": True, "reason": "locked_by_silent_chat", "muted": True, "status": self._get_status_dict()}
             is_muted = bool(payload.get("muted", False))
             if hasattr(self, "metered_playback"):
                 self.metered_playback.muted = is_muted
-            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+            self._emit_indicator_status()
             return {"muted": is_muted}
 
         elif m_type == MessageType.CMD_SET_ENABLED:
@@ -3173,20 +3216,101 @@ class Hal9000Assistant:
             else:
                 self._cancel_current = False
                 self._last_speech_time = time.monotonic()
-            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+            self._emit_indicator_status()
             return {"enabled": self.enabled}
 
         elif m_type == MessageType.CMD_SET_MIC_ENABLED:
+            if self.silent_chat.is_audio_locked():
+                return {"locked": True, "reason": "locked_by_silent_chat", "mic_enabled": False, "status": self._get_status_dict()}
             new_mic = bool(payload.get("mic_enabled", payload.get("enabled", True)))
             self.mic_enabled = new_mic
             if not new_mic:
                 reset_payload = self.voice_meter.reset()
                 if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
                     self.ipc_server.broadcast_event(MessageType.EVT_AUDIO_METER, reset_payload, is_amplitude=True)
-            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+            self._emit_indicator_status()
             return {"mic_enabled": self.mic_enabled}
+
+        elif m_type == MessageType.CMD_ENTER_SILENT_CHAT:
+            prev_muted = bool(getattr(self.metered_playback, "muted", False)) if hasattr(self, "metered_playback") else False
+            prev_mic = bool(self.mic_enabled)
+            prev_ptt = bool(getattr(self.audio_ctrl, "push_to_talk_active", False))
+            res = self.silent_chat.enter(muted=prev_muted, mic_enabled=prev_mic, ptt_active=prev_ptt)
+            # Immediately silence all active/pending audio & release PTT lease
+            self._cancel_current = True
+            try:
+                self.tts.cancel()
+                self.playback.stop()
+                self.audio_ctrl.notify_playback_stopped()
+                self.audio_ctrl.push_to_talk_active = False
+            except Exception:
+                pass
+            if hasattr(self, "metered_playback"):
+                self.metered_playback.muted = True
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.clear_ptt_lease()
+                self.ipc_server.broadcast_event(MessageType.EVT_AUDIO_METER, self.voice_meter.reset(), is_amplitude=True)
+                self.ipc_server.broadcast_event(MessageType.EVT_PLAYBACK_AMPLITUDE, self.playback_meter.reset(), is_amplitude=True)
+            self.mic_enabled = False
+            self.vad.reset()
+            self._user_speaking_now = False
+            self.indicator_resolver.set_silent_chat(True)
+            self._emit_indicator_status()
+            res["status"] = self._get_status_dict()
+            return res
+
+        elif m_type == MessageType.CMD_EXIT_SILENT_CHAT:
+            res = self.silent_chat.exit(enabled=bool(self.enabled), sleeping=bool(self.is_sleeping))
+            restored = res.get("restored")
+            if isinstance(restored, dict):
+                if hasattr(self, "metered_playback"):
+                    self.metered_playback.muted = bool(restored.get("muted", False))
+                self.mic_enabled = bool(restored.get("mic_enabled", True))
+                try:
+                    self.audio_ctrl.push_to_talk_active = bool(restored.get("ptt_active", False))
+                except Exception:
+                    pass
+            self._cancel_current = False
+            self.indicator_resolver.set_silent_chat(False)
+            self._emit_indicator_status()
+            res["status"] = self._get_status_dict()
+            return res
+
+        elif m_type == MessageType.CMD_SEND_CHAT_MESSAGE:
+            user_text = str(payload.get("text", "")).strip()
+            msg_id = str(payload.get("message_id") or f"chat_{time.monotonic_ns()}")
+            if not user_text:
+                return {"status": "empty"}
+            if self._active_chat_task is not None and not self._active_chat_task.done():
+                self._active_chat_task.cancel()
+            self._active_chat_task = asyncio.create_task(
+                self._process_silent_chat_turn(user_text, msg_id)
+            )
+            return {"status": "accepted", "message_id": msg_id}
+
+        elif m_type == MessageType.CMD_CANCEL_CHAT_GENERATION:
+            if self._active_chat_cancel_scope is not None:
+                try:
+                    self._active_chat_cancel_scope.cancel("user_cancelled_chat")
+                except Exception:
+                    pass
+            if self._active_chat_task is not None and not self._active_chat_task.done():
+                self._active_chat_task.cancel()
+            self.indicator_resolver.set_chat_streaming(False)
+            self._emit_indicator_status()
+            return {"status": "cancelled"}
+
+        elif m_type == MessageType.CMD_GET_CHAT_HISTORY:
+            limit = max(1, min(100, int(payload.get("limit", 30))))
+            offset = max(0, int(payload.get("offset", 0)))
+            turns = []
+            try:
+                all_turns = self.memory.get_recent_turns(limit=limit + offset)
+                turns = all_turns[: max(0, len(all_turns) - offset)] if offset > 0 else all_turns
+                turns = turns[-limit:]
+            except Exception:
+                pass
+            return {"turns": turns, "has_more": len(turns) >= limit}
 
         elif m_type == MessageType.CMD_RUN_DOCTOR:
             from .health import trigger_background_doctor_refresh
@@ -3194,19 +3318,21 @@ class Hal9000Assistant:
             return {"status": "running"}
 
         elif m_type == MessageType.CMD_TOGGLE_PTT:
+            if self.silent_chat.is_audio_locked():
+                return {"locked": True, "reason": "locked_by_silent_chat", "ptt_active": False, "status": self._get_status_dict()}
             curr = getattr(self.audio_ctrl, "push_to_talk_active", False)
-            new_val = not curr
+            new_val = bool(payload.get("active", not curr))
             self.audio_ctrl.set_push_to_talk(new_val)
-            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+            self._emit_indicator_status()
             return {"ptt_active": new_val}
 
         elif m_type == MessageType.CMD_RENEW_PTT_LEASE:
+            if self.silent_chat.is_audio_locked():
+                return {"locked": True, "reason": "locked_by_silent_chat", "ptt_active": False}
             duration = float(payload.get("duration", 1.0))
             is_active = (duration > 0.0)
             self.audio_ctrl.set_push_to_talk(is_active)
-            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                self.ipc_server.broadcast_event(MessageType.EVT_STATUS, self._get_status_dict())
+            self._emit_indicator_status()
             return {"ptt_active": is_active}
 
         elif m_type == MessageType.CMD_ENTER_SLEEP:
@@ -3402,7 +3528,11 @@ class Hal9000Assistant:
                         self.ui.set_state("MUTED")
                     else:
                         self.ui.set_state("LISTENING", "Microphone unmuted")
-                elif ch == ' ':  # Space (Push-to-Talk toggle or manual utterance trigger)
+                if ch in ('m', 'M') and self.silent_chat.is_audio_locked():
+                    continue
+                if ch == ' ' and self.silent_chat.is_audio_locked():
+                    continue
+                if ch == ' ':  # Space (Push-to-Talk toggle or manual utterance trigger)
                     # If currently muted, un-mute first
                     if self.audio_ctrl.muted:
                         self.audio_ctrl.set_muted(False)
@@ -3421,3 +3551,126 @@ class Hal9000Assistant:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                 except Exception:
                     pass
+
+    async def _process_silent_chat_turn(self, user_text: str, message_id: str) -> None:
+        """Process a Silent Chat message through HAL's unified memory, persona, and streaming LLM.
+
+        Bypasses STT and TTS completely; streams chunks via EVT_CHAT_CHUNK and finishes
+        with EVT_CHAT_DONE (channel='text'). Never triggers audio playback.
+        """
+        from .ipc.protocol import MessageType
+        from .llm.prompts import build_local_smollm3_messages
+
+        self._turn_sequence += 1
+        turn_seq = self._turn_sequence
+        turn_id = f"chat_{turn_seq}"
+        cancel_scope = TurnCancellationScope(turn_id=turn_id, turn_sequence=turn_seq)
+        self._active_chat_cancel_scope = cancel_scope
+
+        self.indicator_resolver.start_thinking(turn_seq)
+        self._emit_indicator_status()
+
+        try:
+            if not self.current_episode_id:
+                self.current_episode_id = self.memory.start_episode(topic_summary="Unified voice & silent chat session")
+            self.memory.add_turn("user", user_text, episode_id=self.current_episode_id)
+        except Exception as exc:
+            logger.debug(f"Silent chat user turn persistence warning: {exc}")
+
+        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+            self.ipc_server.broadcast_event(
+                MessageType.EVT_DIALOGUE,
+                {"speaker": "You", "role": "user", "text": user_text, "channel": "text", "ts": time.time()},
+            )
+
+        memories = []
+        try:
+            deadline_sec = max(0.05, float(self.retrieval_deadline_ms) / 1000.0)
+            memories = await asyncio.wait_for(
+                asyncio.to_thread(self.memory.search, user_text, 4),
+                timeout=deadline_sec,
+            )
+        except Exception:
+            memories = []
+
+        recent_turns = []
+        try:
+            recent_turns = self.memory.get_recent_turns(limit=8)
+        except Exception:
+            recent_turns = []
+
+        custom_persona = (
+            self.system_prompt
+            if (self.system_prompt and self.system_prompt != HAL9000_SYSTEM_PROMPT)
+            else None
+        )
+        persona_state_text = self.persona_store.format_for_prompt() if hasattr(self, "persona_store") else ""
+        messages = build_local_smollm3_messages(
+            remote_context=self.context_manager.remote_context,
+            local_context=self.context_manager.local_context,
+            persona=custom_persona,
+            memories=memories,
+            recent_turns=recent_turns[:-1] if recent_turns else [],
+            user_question=user_text,
+            persona_state=persona_state_text,
+        )
+
+        target = getattr(self.router, "local_client", None) or self.router
+        full_reply = ""
+        cancelled = False
+        try:
+            self.indicator_resolver.set_chat_streaming(True)
+            self._emit_indicator_status()
+            async for chunk in target.stream_response(
+                messages,
+                max_tokens=256,
+                temperature=0.2,
+                cancel_scope=cancel_scope,
+            ):
+                if cancel_scope.cancelled:
+                    cancelled = True
+                    break
+                if chunk:
+                    full_reply += chunk
+                    if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                        self.ipc_server.broadcast_event(
+                            MessageType.EVT_CHAT_CHUNK,
+                            {"message_id": message_id, "turn_id": turn_id, "chunk": chunk},
+                        )
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception as exc:
+            logger.warning(f"Silent chat generation error: {exc}")
+            if not full_reply:
+                full_reply = "I encountered an inference interruption. Please try again."
+        finally:
+            self._active_chat_cancel_scope = None
+            self.indicator_resolver.set_chat_streaming(False)
+            self.indicator_resolver.end_thinking(turn_seq)
+            self._emit_indicator_status()
+
+        clean_reply = full_reply.strip()
+        channel = "partial" if (cancelled and clean_reply) else ("text" if clean_reply else "not_delivered")
+        if clean_reply:
+            try:
+                self.memory.add_turn("assistant", clean_reply, episode_id=self.current_episode_id)
+            except Exception:
+                pass
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_DIALOGUE,
+                    {"speaker": "HAL 9000", "role": "assistant", "text": clean_reply, "channel": channel, "ts": time.time()},
+                )
+
+        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+            self.ipc_server.broadcast_event(
+                MessageType.EVT_CHAT_DONE,
+                {
+                    "message_id": message_id,
+                    "turn_id": turn_id,
+                    "text": clean_reply,
+                    "channel": channel,
+                    "cancelled": cancelled,
+                    "ts": time.time(),
+                },
+            )

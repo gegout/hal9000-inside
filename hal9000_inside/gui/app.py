@@ -28,6 +28,7 @@ from .dialogue import DialogueView
 from .dreams import DreamsView
 from .mind import MindView
 from .settings import SettingsView
+from .silent_chat import SilentChatWindow
 from ..ipc.client import IpcClient
 from ..ipc.protocol import IpcMessage, MessageType
 
@@ -135,6 +136,8 @@ class HalGuiApp(Adw.Application):
             flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
         )
         self.window: Optional[HalWindow] = None
+        self.chat_window: Optional[SilentChatWindow] = None
+        self._pending_silent_chat: bool = False
         self.client = IpcClient(
             on_event=self._on_ipc_event,
             on_connected=self._on_ipc_connected,
@@ -173,6 +176,11 @@ class HalGuiApp(Adw.Application):
         args = command_line.get_arguments()
         toggle = "--toggle" in args or "-t" in args
         open_settings = "--open-settings" in args
+        open_silent_chat = "--silent-chat" in args
+
+        if open_silent_chat:
+            self._open_silent_chat_window()
+            return 0
 
         if not self.window:
             self.window = HalWindow(self, self.client)
@@ -188,6 +196,20 @@ class HalGuiApp(Adw.Application):
             self.window.present()
         return 0
 
+    def _open_silent_chat_window(self) -> None:
+        if not self.chat_window:
+            self.chat_window = SilentChatWindow(
+                self,
+                send_cmd=lambda t, p: self.client.send_command(t, p),
+                on_explicit_close=lambda: self.client.send_command(MessageType.CMD_EXIT_SILENT_CHAT, {}),
+            )
+        self._pending_silent_chat = True
+        self.chat_window.set_visible(True)
+        self.chat_window.present()
+        # Request HAL to enter Silent Chat authoritatively and fetch unified history
+        self.client.send_command(MessageType.CMD_ENTER_SILENT_CHAT, {})
+        self.client.send_command(MessageType.CMD_GET_CHAT_HISTORY, {"limit": 30, "offset": 0})
+
     def do_shutdown(self) -> None:
         self.client.stop()
         Adw.Application.do_shutdown(self)
@@ -195,28 +217,67 @@ class HalGuiApp(Adw.Application):
     def _on_ipc_connected(self) -> None:
         if self.window:
             GLib.idle_add(self.window.set_connected, True)
-            self.client.send_command(MessageType.CMD_GET_SNAPSHOT, {})
+        self.client.send_command(MessageType.CMD_GET_SNAPSHOT, {})
+        if self._pending_silent_chat and self.chat_window and self.chat_window.is_visible():
+            self.client.send_command(MessageType.CMD_ENTER_SILENT_CHAT, {})
+            self.client.send_command(MessageType.CMD_GET_CHAT_HISTORY, {"limit": 30, "offset": 0})
 
     def _on_ipc_disconnected(self) -> None:
         if self.window:
             GLib.idle_add(self.window.set_connected, False)
+        if self.chat_window:
+            GLib.idle_add(self.chat_window.set_silent_chat_confirmed, False)
 
     def _on_ipc_event(self, msg: IpcMessage) -> None:
-        if not self.window:
-            return
         GLib.idle_add(self._apply_ipc_event_on_main, msg)
 
     def _apply_ipc_event_on_main(self, msg: IpcMessage) -> bool:
-        if not self.window:
-            return False
-
         m_type = msg.type
         payload = msg.payload
+
+        if m_type == MessageType.ACK:
+            if self.chat_window:
+                if "silent_chat_active" in payload:
+                    self.chat_window.set_silent_chat_confirmed(bool(payload["silent_chat_active"]))
+                if isinstance(payload.get("turns"), list):
+                    self.chat_window.load_history_turns(
+                        payload["turns"],
+                        has_more=bool(payload.get("has_more", False)),
+                        prepend=self.chat_window._history_offset > 0,
+                    )
+            return False
+
+        if m_type == MessageType.EVT_CHAT_CHUNK and self.chat_window:
+            self.chat_window.handle_chat_chunk(str(payload.get("message_id", "")), str(payload.get("chunk", "")))
+            return False
+
+        if m_type == MessageType.EVT_CHAT_DONE and self.chat_window:
+            self.chat_window.handle_chat_done(str(payload.get("message_id", "")), str(payload.get("text", "")))
+            return False
+
+        if m_type == MessageType.EVT_CHAT_MESSAGE and self.chat_window:
+            self.chat_window.append_message(str(payload.get("role", "assistant")), str(payload.get("text", "")))
+            return False
+
+        if m_type == MessageType.EVT_STATUS and self.chat_window and "silent_chat_active" in payload:
+            self.chat_window.set_silent_chat_confirmed(bool(payload["silent_chat_active"]))
+
+        if not self.window:
+            if m_type == MessageType.SNAPSHOT and self.chat_window:
+                status = payload.get("status", {})
+                if isinstance(status, dict) and "silent_chat_active" in status:
+                    self.chat_window.set_silent_chat_confirmed(bool(status["silent_chat_active"]))
+                dlg = payload.get("dialogue", [])
+                if dlg:
+                    self.chat_window.load_history_turns(dlg, has_more=False)
+            return False
 
         if m_type == MessageType.SNAPSHOT:
             status = payload.get("status", {})
             if isinstance(status, dict):
                 self.window.update_status(status)
+                if self.chat_window and "silent_chat_active" in status:
+                    self.chat_window.set_silent_chat_confirmed(bool(status["silent_chat_active"]))
             for turn in payload.get("dialogue", []):
                 self.window.dialogue_view.add_turn(turn)
             mind_events = payload.get("mind", [])
