@@ -351,6 +351,17 @@ This document records implementation decisions resolved autonomously during the 
   - **Verification**:
     - All end-to-end assistant tests ([tests/test_assistant_e2e.py](file:///home/cgegout/projects/hal9000-inside/tests/test_assistant_e2e.py)), sleep mode tests ([tests/e2e/test_sleep_mode.py](file:///home/cgegout/projects/hal9000-inside/tests/e2e/test_sleep_mode.py)), IPC tests ([tests/test_ipc.py](file:///home/cgegout/projects/hal9000-inside/tests/test_ipc.py)), audio tests ([tests/test_audio.py](file:///home/cgegout/projects/hal9000-inside/tests/test_audio.py)), and GUI tests ([tests/test_gui.py](file:///home/cgegout/projects/hal9000-inside/tests/test_gui.py)) pass cleanly.
 
+---
+
+## Decision 23: Run B — Centralized Defaults, Stop-Speaking IPC, General Grounded Recall, and Memory Integrity (v0.9.0)
+- **Context**: Hardcoded paths/model capabilities, benchmark-specific `"cancun"` responses, missing manual stop-speaking controls in GUI/GNOME, and unversioned SQLite/Qdrant drift risked silent regressions and incomplete erasure.
+- **Resolution**:
+  - Added `hal9000_inside/defaults.py` for centralized Snap/XDG path resolution and `get_model_capabilities()`.
+  - Added `CMD_STOP_SPEAKING` across IPC, `HalAssistant`, GTK4 GUI, and GNOME top-bar extension for immediate manual interruption while preserving half-duplex turn-taking.
+  - Replaced hardcoded benchmark answers in `find_grounded_answer()` with general dialogue/memory quotation and parameterized `user_name` in `prompts.py`.
+  - Extended `MemoryStore` with idempotent schema migrations (`memory_index_outbox`, `memory_relations`, SPO/validity/supersession columns), `repair_index_drift()`, and `erase_permanently()`.
+
+
 
 
 

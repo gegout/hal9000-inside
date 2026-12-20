@@ -3173,6 +3173,18 @@ class Hal9000Assistant:
             self._emit_indicator_status()
             return {"muted": is_muted}
 
+        elif m_type == MessageType.CMD_STOP_SPEAKING:
+            abort_ns = self.abort_active_speech("manual_stop_speaking")
+            self.indicator_resolver.set_speaking(False)
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_PLAYBACK_AMPLITUDE,
+                    self.playback_meter.reset(),
+                    is_amplitude=True,
+                )
+            self._emit_indicator_status()
+            return {"status": "stopped", "abort_ns": abort_ns}
+
         elif m_type == MessageType.CMD_SET_ENABLED:
             new_enabled = bool(payload.get("enabled", True))
             self._apply_enabled_state(new_enabled)

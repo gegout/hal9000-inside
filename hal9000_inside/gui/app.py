@@ -68,6 +68,14 @@ class HalWindow(Adw.ApplicationWindow):
         self._status_badge.set_margin_start(8)
         header.pack_start(self._status_badge)
 
+        self._stop_speaking_btn = Gtk.Button(label="Stop speaking")
+        self._stop_speaking_btn.add_css_class("destructive-action")
+        self._stop_speaking_btn.set_visible(False)
+        self._stop_speaking_btn.connect(
+            "clicked", lambda _b: self._send_command(MessageType.CMD_STOP_SPEAKING, {})
+        )
+        header.pack_end(self._stop_speaking_btn)
+
         toolbar_view = Adw.ToolbarView()
         toolbar_view.add_top_bar(header)
         toolbar_view.set_content(self.stack)
@@ -88,6 +96,8 @@ class HalWindow(Adw.ApplicationWindow):
         self._status_badge.set_text("Connected" if connected else "Stopped")
 
     def update_status(self, status: Dict[str, Any]) -> None:
+        is_speaking = bool(status.get("is_speaking", False))
+        self._stop_speaking_btn.set_visible(is_speaking)
         if not status.get("enabled", True):
             self._status_badge.set_text("Disabled")
         elif status.get("is_sleeping", False):

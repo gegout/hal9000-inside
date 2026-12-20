@@ -161,7 +161,9 @@ def test_turn_context_and_research_need():
     history = [{"role": "user", "content": "I'm in Cancun for the week."}]
     ctx_q = build_turn_context("Did I say I'm in Cancun?", history, [])
     assert ctx_q.purpose == "question"
-    assert ctx_q.direct_local_answer == "Yes, you said you're there for the week."
+    assert ctx_q.direct_local_answer is not None
+    assert ctx_q.direct_local_answer.lower().startswith("yes")
+    assert "cancun" in ctx_q.direct_local_answer.lower()
     assert ctx_q.needs_remote is False
 
     # Question without evidence: "Is that safe?" -> needs remote reasoning
@@ -209,7 +211,8 @@ async def test_screenshot_regression_scenarios():
     hist = [{"role": "user", "content": "I'm in Cancun for the week."}]
     ctx2 = build_turn_context("Did I say I'm in Cancun?", hist, [])
     op2 = _grounded_opening_from_context(ctx2)
-    assert op2 == "Yes, you said you're there for the week."
+    assert op2.lower().startswith("yes")
+    assert "cancun" in op2.lower()
 
     # Regression 3: "Is that safe?" -> No premature Yes
     ctx3 = build_turn_context("Is that safe?", hist, [])

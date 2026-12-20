@@ -215,8 +215,50 @@ class MemoryStore:
             """)
 
             self._migrate_turns_and_telemetry(cursor)
+            self._ensure_extended_memory_schema(cursor)
 
             conn.commit()
+
+    def _ensure_extended_memory_schema(self, cursor: sqlite3.Cursor) -> None:
+        """Idempotently extend memories with structured SPO/validity/supersession columns,
+        a durable SQLite->Qdrant index outbox, and bounded SQLite memory relations."""
+        cursor.execute("PRAGMA table_info(memories)")
+        existing = {row[1] for row in cursor.fetchall()}
+        ext_cols = {
+            "subject": "TEXT",
+            "predicate": "TEXT",
+            "object_value": "TEXT",
+            "valid_from": "TEXT",
+            "valid_until": "TEXT",
+            "superseded_by": "TEXT",
+            "derivation": "TEXT DEFAULT 'direct'",
+            "verification_status": "TEXT DEFAULT 'unverified'",
+            "importance": "REAL DEFAULT 0.5",
+            "state": "TEXT DEFAULT 'active'",
+        }
+        for col, col_def in ext_cols.items():
+            if col not in existing:
+                cursor.execute(f"ALTER TABLE memories ADD COLUMN {col} {col_def}")
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS memory_index_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                processed_at TEXT
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS memory_relations (
+                src_id TEXT NOT NULL,
+                rel_type TEXT NOT NULL,
+                dst_id TEXT NOT NULL,
+                confidence REAL DEFAULT 1.0,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (src_id, rel_type, dst_id)
+            )
+        """)
 
     def _migrate_sqlite_v1_to_v2(self, cursor: sqlite3.Cursor):
         """Migrate memories table from schema v1 to v2 if necessary."""
@@ -972,6 +1014,156 @@ class MemoryStore:
                 }
                 for r in rows
             ]
+
+    def add_relation(
+        self,
+        src_id: str,
+        rel_type: str,
+        dst_id: str,
+        confidence: float = 1.0,
+    ) -> None:
+        """Record a typed directional relation between two memory records in SQLite."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO memory_relations (src_id, rel_type, dst_id, confidence, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (src_id, rel_type, dst_id, float(confidence), now_iso),
+            )
+            conn.commit()
+
+    def get_related_memories(self, memory_id: str, max_hops: int = 2) -> List[Dict[str, Any]]:
+        """Traverse bounded 1-hop or 2-hop active relationships in SQLite."""
+        hops = max(1, min(2, int(max_hops)))
+        visited = {memory_id}
+        frontier = {memory_id}
+        found_ids: List[str] = []
+        with self._connect_sqlite() as conn:
+            for _ in range(hops):
+                if not frontier:
+                    break
+                placeholders = ",".join("?" for _ in frontier)
+                rows = conn.execute(
+                    f"""
+                    SELECT src_id, dst_id FROM memory_relations
+                    WHERE src_id IN ({placeholders}) OR dst_id IN ({placeholders})
+                    """,
+                    tuple(frontier) + tuple(frontier),
+                ).fetchall()
+                next_frontier = set()
+                for s_id, d_id in rows:
+                    for cand in (s_id, d_id):
+                        if cand not in visited:
+                            visited.add(cand)
+                            next_frontier.add(cand)
+                            found_ids.append(cand)
+                frontier = next_frontier
+            if not found_ids:
+                return []
+            ph = ",".join("?" for _ in found_ids)
+            mem_rows = conn.execute(
+                f"SELECT id, text, category, provenance, confidence FROM memories WHERE is_active = 1 AND id IN ({ph})",
+                tuple(found_ids),
+            ).fetchall()
+            return [
+                {"id": r[0], "text": r[1], "category": r[2], "provenance": r[3], "confidence": r[4]}
+                for r in mem_rows
+            ]
+
+    def enqueue_outbox(self, memory_id: str, operation: str) -> None:
+        """Record a durable SQLite->Qdrant index outbox item for crash-safe reconciliation."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                "INSERT INTO memory_index_outbox (memory_id, operation, created_at) VALUES (?, ?, ?)",
+                (memory_id, operation, now_iso),
+            )
+            conn.commit()
+
+    def repair_index_drift(self) -> Dict[str, int]:
+        """Reconcile Qdrant against authoritative SQLite memories and replay pending outbox items."""
+        reindexed = 0
+        removed = 0
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            active_rows = conn.execute(
+                "SELECT id, text, category, provenance, confidence, salience, created_at FROM memories WHERE is_active = 1"
+            ).fetchall()
+            inactive_rows = conn.execute(
+                "SELECT id FROM memories WHERE is_active = 0"
+            ).fetchall()
+            conn.execute(
+                "UPDATE memory_index_outbox SET processed_at = ? WHERE processed_at IS NULL",
+                (now_iso,),
+            )
+            conn.commit()
+
+        from qdrant_client.models import PointStruct, PointIdsList
+        for r in active_rows:
+            mid, txt, cat, prov, conf, sal, created = r
+            try:
+                vec = self.embedder.encode_passage(txt)
+                self.qdrant.upsert(
+                    collection_name=COLLECTION_NAME,
+                    points=[
+                        PointStruct(
+                            id=mid,
+                            vector=vec,
+                            payload={
+                                "text": txt,
+                                "category": cat or "fact",
+                                "provenance": prov or "user",
+                                "confidence": float(conf if conf is not None else 1.0),
+                                "salience": float(sal if sal is not None else 0.5),
+                                "created_at": created,
+                                "is_active": True,
+                            },
+                        )
+                    ],
+                )
+                reindexed += 1
+            except Exception:
+                pass
+
+        inactive_ids = [r[0] for r in inactive_rows]
+        if inactive_ids:
+            try:
+                self.qdrant.delete(
+                    collection_name=COLLECTION_NAME,
+                    points_selector=PointIdsList(points=inactive_ids),
+                )
+                removed = len(inactive_ids)
+            except Exception:
+                pass
+        return {"reindexed": reindexed, "removed": removed}
+
+    def erase_permanently(self, memory_id: str) -> Dict[str, Any]:
+        """Permanently erase a memory from SQLite, Qdrant, relations, and notify context/learning hooks."""
+        old_text = ""
+        with self._connect_sqlite() as conn:
+            row = conn.execute("SELECT text FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if row:
+                old_text = str(row[0] or "")
+            conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            conn.execute("DELETE FROM memory_relations WHERE src_id = ? OR dst_id = ?", (memory_id, memory_id))
+            conn.execute("DELETE FROM memory_index_outbox WHERE memory_id = ?", (memory_id,))
+            conn.commit()
+
+        from qdrant_client.models import PointIdsList
+        try:
+            self.qdrant.delete(
+                collection_name=COLLECTION_NAME,
+                points_selector=PointIdsList(points=[memory_id]),
+            )
+        except Exception:
+            pass
+
+        if old_text:
+            self._deleted_terms.add(old_text.strip().lower())
+            self._notify_mutation("forget", memory_id, old_text, None)
+        return {"erased": True, "memory_id": memory_id, "erased_text_present": bool(old_text)}
 
     def close(self):
         """Release underlying database and index resources."""

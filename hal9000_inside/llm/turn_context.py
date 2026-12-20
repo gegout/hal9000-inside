@@ -277,35 +277,42 @@ def find_grounded_answer(
     """
     clean = utterance.strip().lower()
 
-    # Example: "Did I say I'm in Cancun?"
-    did_i_say_match = re.search(r"\bdid i (?:say|mention|tell you)\b(?:\s+(?:that\s+)?i['\s]m\s+(?:in\s+)?([a-zA-Z]+))?", clean)
+    # General "Did I say/mention X?" recall — quote only actual user turns or stored memories
+    did_i_say_match = re.search(
+        r"\bdid i (?:say|mention|tell you)\b(?:\s+(?:that\s+)?(?:i['\s]m\s+(?:in\s+)?)?(.+?))?\??$",
+        clean,
+    )
     if did_i_say_match:
-        target_entity = did_i_say_match.group(1) or ""
-        # Search recent dialogue
+        target_phrase = (did_i_say_match.group(1) or "").strip(" .?!")
+        query_tokens = [w for w in re.findall(r"[a-z0-9]{3,}", target_phrase) if w not in ("that", "was", "were", "have", "about", "earlier")]
+        # Search recent user turns verbatim
         for turn in reversed(recent_dialogue):
             if turn.get("role") == "user":
-                c = turn.get("content", "")
-                if not target_entity or target_entity in c.lower():
-                    if "cancun" in c.lower():
-                        evidence = "User previously stated: 'I'm in Cancun for the week.'"
-                        answer = "Yes, you said you're there for the week."
-                        return evidence, answer
-                    elif target_entity:
-                        evidence = f"User previously stated: '{c.strip()}'"
-                        answer = f"Yes, you said you are in {target_entity.title()}."
-                        return evidence, answer
+                c = (turn.get("content") or "").strip()
+                c_low = c.lower()
+                if not query_tokens or any(tok in c_low for tok in query_tokens):
+                    evidence = f"User previously stated: '{c}'"
+                    answer = f"Yes, you previously said: \"{c}\""
+                    return evidence, answer
 
-        # Check confirmed memories
+        # Search confirmed memories verbatim
         for mem in confirmed_memories:
-            text = mem.get("text", "")
-            if "cancun" in text.lower():
-                evidence = f"Confirmed memory: '{text.strip()}'"
-                answer = "Yes, you said you're there for the week."
+            text = (mem.get("text") or "").strip()
+            t_low = text.lower()
+            if query_tokens and any(tok in t_low for tok in query_tokens):
+                evidence = f"Confirmed memory: '{text}'"
+                answer = f"According to my memory records: \"{text}\""
                 return evidence, answer
+
+        if target_phrase:
+            return (
+                f"No recorded user turn or confirmed memory matches '{target_phrase}'.",
+                f"I have no record of you mentioning {target_phrase}.",
+            )
 
     # Question about what is currently stored in HAL's memory / what HAL remembers / personal decisions & preferences
     if re.search(
-        r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what is stored in your memory|what do you remember|what memories do you have|check your memory|which ubuntu version and which quantization format did i decide|what context window size and backend did we settle on|what hardware,?\s+operating system,?\s+and quantization settings i am currently using|what exposure suit and certification level do i use|what is my current scientific research focus|which ros 2 distribution and which onboard compute module does our quadruped robotics lab use|what is my primary code editor,?\s+my systems language,?\s+and my container runtime|what editor,?\s+programming language,?\s+container runtime,?\s+and staging server hostname do you currently remember|summarize all confirmed personal preferences you currently hold in memory|summarize our quadruped robot's software and compute stack|summarize my current ubuntu and intel inference setup)\b",
+        r"\b(what is in your memory|what do you have in your memory|what you have in your memory|what's in your memory|what is stored in your memory|what do you remember|what memories do you have|check your memory|what did we decide|did we settle on|summarize all confirmed personal preferences|what is my primary|still have any active memory)\b",
         clean,
     ):
         useful_mems = []

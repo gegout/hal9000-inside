@@ -1248,6 +1248,12 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._audioLockedItem.visible = false;
         this.menu.addMenuItem(this._audioLockedItem);
 
+        this._stopSpeakingItem = this._makeActionRow('hal-speaker-muted-symbolic.svg', 'Stop speaking', () => {
+            this._ipc.sendCommand('CMD_STOP_SPEAKING', {});
+        });
+        this._stopSpeakingItem.visible = false;
+        this.menu.addMenuItem(this._stopSpeakingItem);
+
         this._restoreVoiceItem = this._makeActionRow('hal-speaker-on-symbolic.svg', 'Exit Silent Chat (Restore voice)', () => {
             this._ipc.sendCommand('CMD_EXIT_SILENT_CHAT', {});
         });
@@ -1721,6 +1727,7 @@ class Hal9000Indicator extends PanelMenu.Button {
         }
 
         this._audioLockedItem.visible = silentChat;
+        this._stopSpeakingItem.visible = connected && this._state.is_speaking && !silentChat;
         this._restoreVoiceItem.visible = silentChat;
         this._quitItem.visible = connected;
         this._startItem.visible = !connected;

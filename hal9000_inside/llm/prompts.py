@@ -76,6 +76,7 @@ def build_conversation_messages(
     persona_state: Optional[str] = None,
     kv_cache_friendly: bool = False,
     silent_chat: bool = False,
+    user_name: str = "",
 ) -> List[Dict[str, str]]:
     """Build the OpenAI-compatible conversation message list for HAL 9000 (model-agnostic)."""
     eff_utterance = user_question if user_question is not None else user_utterance
@@ -88,6 +89,8 @@ def build_conversation_messages(
         if silent_chat
         else DEFAULT_HAL_PERSONA_INSTRUCTIONS
     )
+    if user_name and not eff_persona:
+        default_persona = default_persona.replace("Cédric", user_name)
     persona_str = (eff_persona or default_persona).strip()
     # Ensure /no_think is not duplicated inside persona if caller passed a custom prompt
     persona_clean = persona_str.replace("/no_think", "").strip()
