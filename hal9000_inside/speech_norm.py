@@ -79,7 +79,7 @@ LEAKED_INSTRUCTION_PATTERNS = [
     r"\[local reflex\]",
     r"local reflex",
     r"remote model",
-    r"routing",
+    r"internal\s+routing\s+(?:policy|decision)",
     r"remote_context",
     r"local_context",
     r"second_thought",
@@ -119,7 +119,7 @@ def normalize_spoken_text(text: str, capitalize_first: bool = True) -> str:
     # Strip any unexpected <think>...</think> or <remote_context>/<local_context> blocks first
     text, _ = strip_reasoning_delimiters(text)
 
-    # Strip code blocks
+    # Strip code blocks and inline code snippets so raw code is not read aloud
     text = re.sub(r"```[\s\S]*?```", "", text)
     text = re.sub(r"`[^`]*`", "", text)
 

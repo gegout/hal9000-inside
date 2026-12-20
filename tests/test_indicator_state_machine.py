@@ -20,7 +20,7 @@ def test_strict_priority_order_all_seven_states():
     assert r.resolve() == IndicatorState.IDLE
 
     # Armed microphone -> LISTENING
-    r.set_mic_state(capturing=True, ptt_ready=False)
+    r.set_mic_state(capturing=True)
     assert r.resolve() == IndicatorState.LISTENING
 
     # Foreground THINKING beats armed LISTENING
@@ -93,17 +93,17 @@ def test_sleep_blocks_background_dreams_and_disable_clears_all():
 
 def test_mic_meter_40ms_attack_180ms_release_and_20hz_cap():
     m = VoiceMeterNormalizer(sensitivity=1.0, refresh_hz=20.0, attack_ms=40.0, release_ms=180.0)
-    ev1 = m.update(rms=300.0, noise_floor=20.0, capturing=True, ptt_ready=False, speech_detected=True, now=1.00)
+    ev1 = m.update(rms=300.0, noise_floor=20.0, capturing=True, speech_detected=True, now=1.00)
     assert ev1 is not None
     peak = ev1["level"]
     assert peak > 0.3
 
     # Within 50 ms (20 Hz cap) -> throttled (still attacks envelope internally)
-    assert m.update(rms=300.0, noise_floor=20.0, capturing=True, ptt_ready=False, speech_detected=True, now=1.02) is None
+    assert m.update(rms=300.0, noise_floor=20.0, capturing=True, speech_detected=True, now=1.02) is None
     peak = m.envelope
 
     # After 40 ms of silence -> smooth 180 ms release (decays gradually, not instant 0)
-    ev2 = m.update(rms=0.0, noise_floor=20.0, capturing=True, ptt_ready=False, speech_detected=False, now=1.06)
+    ev2 = m.update(rms=0.0, noise_floor=20.0, capturing=True, speech_detected=False, now=1.06)
     assert ev2 is not None
     assert 0.0 < ev2["level"] < peak
 

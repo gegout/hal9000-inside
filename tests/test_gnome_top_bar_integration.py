@@ -31,7 +31,6 @@ def test_voice_meter_attack_decay_and_reset():
         rms=250.0,
         noise_floor=20.0,
         capturing=True,
-        ptt_ready=False,
         speech_detected=True,
         now=1.0,
     )
@@ -39,7 +38,6 @@ def test_voice_meter_attack_decay_and_reset():
     assert ev1["bars"] >= 3
     assert ev1["capturing"] is True
     assert ev1["speech_detected"] is True
-    assert ev1["ptt_ready"] is False
     peak = ev1["level"]
 
     # Next sample within 1/12s window should be throttled
@@ -47,7 +45,6 @@ def test_voice_meter_attack_decay_and_reset():
         rms=0.0,
         noise_floor=20.0,
         capturing=True,
-        ptt_ready=False,
         speech_detected=False,
         now=1.02,
     ) is None
@@ -57,7 +54,6 @@ def test_voice_meter_attack_decay_and_reset():
         rms=0.0,
         noise_floor=20.0,
         capturing=True,
-        ptt_ready=False,
         speech_detected=False,
         now=1.10,
     )
@@ -78,7 +74,6 @@ def test_voice_meter_sensitivity_and_cadence():
         rms=60.0,
         noise_floor=20.0,
         capturing=True,
-        ptt_ready=False,
         speech_detected=False,
         now=10.0,
     )
@@ -89,7 +84,6 @@ def test_voice_meter_sensitivity_and_cadence():
         rms=60.0,
         noise_floor=20.0,
         capturing=True,
-        ptt_ready=False,
         speech_detected=False,
         now=10.1,
     )
@@ -203,7 +197,6 @@ async def test_panel_ipc_privacy_and_state_matrix(tmp_path: Path):
         "enabled": True,
         "is_muted": False,
         "mic_enabled": True,
-        "ptt_active": False,
         "is_sleeping": False,
         "health": {"overall": "healthy", "subsystems": {}},
     }
@@ -229,8 +222,6 @@ async def test_panel_ipc_privacy_and_state_matrix(tmp_path: Path):
             state["is_sleeping"] = True
         elif t == MessageType.CMD_WAKE_UP.value:
             state["is_sleeping"] = False
-        elif t == MessageType.CMD_TOGGLE_PTT.value:
-            state["ptt_active"] = bool(p.get("active", not state["ptt_active"]))
         return {"status": dict(state)}
 
     server = IpcServer(
@@ -278,14 +269,13 @@ async def test_panel_ipc_privacy_and_state_matrix(tmp_path: Path):
         assert err["type"] == "ERROR"
         assert err["payload"]["error"] == "forbidden_on_panel_socket"
 
-        # 4. Rapid state-matrix toggling (enabled, mute, mic, sleep, wake, ptt)
+        # 4. Rapid state-matrix toggling (enabled, mute, mic, sleep, wake)
         transitions = [
             (MessageType.CMD_SET_ENABLED, {"enabled": False}, "enabled", False),
             (MessageType.CMD_SET_MUTE, {"muted": True}, "is_muted", True),
             (MessageType.CMD_SET_MIC_ENABLED, {"enabled": False}, "mic_enabled", False),
             (MessageType.CMD_ENTER_SLEEP, {}, "is_sleeping", True),
             (MessageType.CMD_WAKE_UP, {}, "is_sleeping", False),
-            (MessageType.CMD_TOGGLE_PTT, {"active": True}, "ptt_active", True),
             (MessageType.CMD_SET_ENABLED, {"enabled": True}, "enabled", True),
             (MessageType.CMD_SET_MIC_ENABLED, {"enabled": True}, "mic_enabled", True),
             (MessageType.CMD_SET_MUTE, {"muted": False}, "is_muted", False),

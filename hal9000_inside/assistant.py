@@ -41,7 +41,7 @@ from hal9000_inside.llm import (
     load_system_prompt,
     LocalServerManager,
     LocalServerConfig,
-    build_local_smollm3_messages,
+    build_conversation_messages,
 )
 from hal9000_inside.llm.client import select_fastest_talking_model, DEFAULT_MODEL
 from hal9000_inside.llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL, ConnectivityMonitor
@@ -261,8 +261,6 @@ class Hal9000Assistant:
         
         # Audio controller & mode
         eff_auto_mode = auto_mode if auto_mode is not None else cfg_cli.get("auto_mode", True)
-        if cfg_cli.get("push_to_talk", False) and auto_mode is None:
-            eff_auto_mode = False
         cooldown = float(cfg_audio.get("half_duplex_cooldown_seconds", 0.6))
         self.audio_ctrl = HalfDuplexAudioController(cooldown_seconds=cooldown)
         self.audio_ctrl.set_auto_mode(eff_auto_mode)
@@ -754,7 +752,6 @@ class Hal9000Assistant:
         preroll_buffer = collections.deque(maxlen=15)  # 450ms pre-roll at 30ms per frame
         self._last_speech_time = time.monotonic()
         last_meter_update = 0.0
-        was_ptt_active = self.audio_ctrl.push_to_talk_active
         active_turn_task: Optional[asyncio.Task[Any]] = None
 
         async def _run_turn_bg(audio_bytes: bytes, speech_end_ns: int) -> None:
@@ -860,61 +857,12 @@ class Hal9000Assistant:
 
                 # Half-duplex gating: skip capture if HAL is speaking or in cooldown, or mic is muted
                 if not self.audio_ctrl.can_capture():
-                    if len(current_audio_buffer) > 0:
-                        if was_ptt_active and len(current_audio_buffer) > 16000 * 2 * 0.4:
-                            self._last_speech_time = time.monotonic()
-                            speech_end_ns = time.monotonic_ns()
-                            audio_to_transcribe = bytes(current_audio_buffer)
-                            current_audio_buffer.clear()
-                            preroll_buffer.clear()
-                            self.vad.reset()
-                            self._user_speaking_now = False
-                            was_ptt_active = False
-
-                            self.scheduler.on_turn_start()
-                            self._turn_active = True
-                            try:
-                                await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
-                            finally:
-                                self._turn_active = False
-                                self.scheduler.on_turn_end()
-                                self._last_speech_time = time.monotonic()
-                            capture.purge_buffered()
-                            self.ui.set_state("LISTENING")
-                            continue
-
-                    was_ptt_active = self.audio_ctrl.push_to_talk_active
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
                     self._user_speaking_now = False
                     continue
 
-                # Detect PTT release transition even while can_capture might still be evaluated
-                if was_ptt_active and not self.audio_ctrl.push_to_talk_active:
-                    was_ptt_active = False
-                    if len(current_audio_buffer) > 16000 * 2 * 0.4:
-                        self._last_speech_time = time.monotonic()
-                        speech_end_ns = time.monotonic_ns()
-                        audio_to_transcribe = bytes(current_audio_buffer)
-                        current_audio_buffer.clear()
-                        preroll_buffer.clear()
-                        self.vad.reset()
-                        self._user_speaking_now = False
-
-                        self.scheduler.on_turn_start()
-                        self._turn_active = True
-                        try:
-                            await self._handle_turn(audio_to_transcribe, user_speech_end_ns=speech_end_ns)
-                        finally:
-                            self._turn_active = False
-                            self.scheduler.on_turn_end()
-                            self._last_speech_time = time.monotonic()
-                        capture.purge_buffered()
-                        self.ui.set_state("LISTENING")
-                        continue
-
-                was_ptt_active = self.audio_ctrl.push_to_talk_active
                 is_speaking, utterance_finished, energy = self.vad.process_frame(frame)
                 self._user_speaking_now = is_speaking
 
@@ -922,9 +870,7 @@ class Hal9000Assistant:
                 now = time.monotonic()
                 if now - last_meter_update > 0.07:
                     extra_tag = ""
-                    if self.audio_ctrl.push_to_talk_active:
-                        extra_tag = "\033[32m[PTT ACTIVE]\033[0m"
-                    elif self.audio_ctrl.muted:
+                    if self.audio_ctrl.muted:
                         extra_tag = "\033[33m[MUTED]\033[0m"
 
                     self.ui.update_live_status(
@@ -945,7 +891,6 @@ class Hal9000Assistant:
                         rms=float(energy),
                         noise_floor=float(self.vad.noise_floor),
                         capturing=True,
-                        ptt_ready=bool(self.audio_ctrl.push_to_talk_active),
                         speech_detected=bool(is_speaking),
                         now=now,
                     )
@@ -974,7 +919,13 @@ class Hal9000Assistant:
                 if utterance_finished and len(current_audio_buffer) > 16000 * 2 * 0.4:
                     self._last_speech_time = time.monotonic()
                     speech_end_ns = time.monotonic_ns()
-                    audio_to_transcribe = bytes(current_audio_buffer)
+                    # Trim excess trailing VAD silence (keep 90ms tail) so STT doesn't encode dead silence
+                    trim_frames = max(0, getattr(self.vad, "min_silence_frames", 0) - 3)
+                    trim_bytes = trim_frames * getattr(self.vad, "frame_samples", 480) * 2
+                    if trim_bytes > 0 and len(current_audio_buffer) - trim_bytes > 16000 * 2 * 0.35:
+                        audio_to_transcribe = bytes(current_audio_buffer[:-trim_bytes])
+                    else:
+                        audio_to_transcribe = bytes(current_audio_buffer)
                     current_audio_buffer.clear()
                     preroll_buffer.clear()
                     self.vad.reset()
@@ -1074,7 +1025,7 @@ class Hal9000Assistant:
             return False
         if self.audio_ctrl.is_playing or self._speech_output_lock.locked():
             return False
-        if self._user_speaking_now or self.vad.is_speaking or self.audio_ctrl.push_to_talk_active:
+        if self._user_speaking_now or self.vad.is_speaking:
             return False
         if self._turn_active:
             return False
@@ -1655,26 +1606,43 @@ class Hal9000Assistant:
                             asyncio.create_task(asyncio.to_thread(_bg_remember))
                             break
 
-        # 3. Retrieve relevant conversational memory context with a hard deadline (default 250ms).
-        # On timeout, fall back cleanly to valid <remote_context> and <local_context> snapshots.
+        # 3. Retrieve relevant conversational memory context & recent turns IN PARALLEL
+        # with a hard deadline (default 250ms). On timeout, fall back cleanly to valid
+        # <remote_context> and <local_context> snapshots.
         t_ret_start = time.perf_counter()
         self.last_retrieval_timed_out = False
         deadline_sec = max(0.01, float(self.retrieval_deadline_ms) / 1000.0)
-        try:
-            memories = await asyncio.wait_for(
-                asyncio.to_thread(self.memory.search, user_text, 4),
-                timeout=deadline_sec,
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                f"Pre-generation memory retrieval exceeded deadline ({self.retrieval_deadline_ms:.0f}ms); "
-                "using <remote_context> and <local_context> snapshots."
-            )
-            self.last_retrieval_timed_out = True
-            memories = []
-        except Exception as ret_err:
-            logger.debug(f"Memory retrieval error: {ret_err}")
-            memories = []
+        history_limit = 6 if self.local_only else 24
+
+        async def _fetch_memories():
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(self.memory.search, user_text, 4),
+                    timeout=deadline_sec,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"Pre-generation memory retrieval exceeded deadline ({self.retrieval_deadline_ms:.0f}ms); "
+                    "using <remote_context> and <local_context> snapshots."
+                )
+                self.last_retrieval_timed_out = True
+                return []
+            except Exception as ret_err:
+                logger.debug(f"Memory retrieval error: {ret_err}")
+                return []
+
+        async def _fetch_recent_turns():
+            try:
+                return await asyncio.to_thread(
+                    self.memory.get_recent_turns,
+                    history_limit + 6,
+                    None,
+                )
+            except Exception as rt_err:
+                logger.debug(f"Recent turns retrieval error: {rt_err}")
+                return []
+
+        memories, raw_recent_turns = await asyncio.gather(_fetch_memories(), _fetch_recent_turns())
 
         # If the user is asking what is in HAL's memory or asking about remembered preferences/decisions, inspect stored memories directly
         if (
@@ -1730,8 +1698,6 @@ class Hal9000Assistant:
             else:
                 memory_context = "Relevant memories and context:\n" + "\n".join(f"- {m['text']}" for m in memories)
 
-        history_limit = 6 if self.local_only else 24
-        raw_recent_turns = self.memory.get_recent_turns(limit=history_limit + 6, session_id=None)
         _fault_markers = (
             "external network databanks are unreachable",
             "onboard local model is not responding",
@@ -1860,8 +1826,8 @@ class Hal9000Assistant:
         # Format interoceptive self-state block (<60 tokens)
         # Always reply first using the local model (replacing SmolLM3 with configured local model, e.g. gemma4-e4b),
         # unless an explicit test LLM was injected.
-        use_local_smollm3_primary = bool(self.local_only or not self._injected_llm)
-        route_name = "local" if (use_local_smollm3_primary or self.router.is_local) else "remote"
+        use_local_primary = bool(self.local_only or not self._injected_llm)
+        route_name = "local" if (use_local_primary or self.router.is_local) else "remote"
         gpu_avail = bool(self.compute_config.enable_nvidia and self.compute_config.has_cuda)
         is_conn = True if self.local_only else bool(not getattr(self.router, "is_remote_unreachable", False) and getattr(self.router.connectivity, "is_connected", True))
         self_state_block = self.interoception.format_self_state_prompt(
@@ -1873,7 +1839,7 @@ class Hal9000Assistant:
         )
 
         # 4. Build prompt messages (Stage 5 exact local prompt contract for SmolLM3, or legacy remote prompt for injected LLM mocks)
-        if use_local_smollm3_primary:
+        if use_local_primary:
             research_note = (
                 self.task_ledger.describe_truthful_status()
                 if self.task_ledger.get_active_task() is not None
@@ -1891,7 +1857,7 @@ class Hal9000Assistant:
                 if "cognition" in connected_mcp:
                     mcp_line += " (Cognition provides Canonical world-model investigations.)"
                 persona_state_text = f"{persona_state_text}\n{mcp_line}" if persona_state_text else mcp_line
-            messages = build_local_smollm3_messages(
+            messages = build_conversation_messages(
                 remote_context=self.context_manager.remote_context,
                 local_context=self.context_manager.local_context,
                 persona=custom_persona,
@@ -1900,6 +1866,7 @@ class Hal9000Assistant:
                 user_question=user_text,
                 research_status_note=research_note,
                 persona_state=persona_state_text,
+                kv_cache_friendly=True,
             )
             tools = None
         else:
@@ -1977,7 +1944,7 @@ class Hal9000Assistant:
         try:
             # Check if streaming is possible via local target or remote router
             stream_target = None
-            if use_local_smollm3_primary:
+            if use_local_primary:
                 candidate = getattr(self.router, "local_client", None) or self.router
                 if isinstance(candidate, LLMClient) and "generate" not in getattr(candidate, "__dict__", {}):
                     stream_target = candidate
@@ -1991,7 +1958,7 @@ class Hal9000Assistant:
                     used_model = getattr(candidate, "model", getattr(self.router, "model", DEFAULT_MODEL))
 
             if stream_target is not None:
-                gen_max_tokens = 48 if self.local_only else 112
+                gen_max_tokens = 96 if self.local_only else 112
                 gen_temp = 0.2
                 gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
                 streamed_directly = True
@@ -2060,8 +2027,8 @@ class Hal9000Assistant:
                 if hal_reply:
                     self.recent_openings.append(hal_reply)
                 resp_msg = {"role": "assistant", "content": hal_reply}
-            elif use_local_smollm3_primary:
-                gen_max_tokens = 48 if self.local_only else 112
+            elif use_local_primary:
+                gen_max_tokens = 96 if self.local_only else 112
                 gen_temp = 0.2
                 gen_stop = ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
                 local_target = getattr(self.router, "local_client", None) or self.router
@@ -2345,7 +2312,7 @@ class Hal9000Assistant:
                 dave_tag = ", Dave" if current_mood != "nominal" else ""
                 hal_reply = str(resp_msg).strip() if resp_msg is not None and str(resp_msg).strip() else f"I have completed the requested operation{dave_tag}."
 
-            if current_task and not use_local_smollm3_primary:
+            if current_task and not use_local_primary:
                 if current_task.execution_status == TaskExecutionStatus.FAILED:
                     self.task_ledger.fail_task(
                         current_task.task_id,
@@ -2371,7 +2338,7 @@ class Hal9000Assistant:
             hal_reply = re.sub(r'^\s*\[System State:[^\]]*\]\s*', '', hal_reply, flags=re.DOTALL).strip()
 
             # Stage 3 & 8: Strip reasoning delimiters and finalize complete sentences without mid-word truncation
-            if use_local_smollm3_primary and hal_reply:
+            if use_local_primary and hal_reply:
                 validated_local = validate_substantive_local_answer(
                     hal_reply,
                     user_utterance=user_text,
@@ -2563,7 +2530,7 @@ class Hal9000Assistant:
             t_dict = delivery_report.timings.to_dict()
             tts_first_audio_ms = float(t_dict.get("speech_end_to_first_audio_submitted_ms") or 0.0)
             tts_total_ms = (time.perf_counter() - t_tts_start) * 1000.0
-            if current_task and not use_local_smollm3_primary:
+            if current_task and not use_local_primary:
                 self.task_ledger.mark_delivery(current_task.task_id, TaskDeliveryStatus.DELIVERED)
 
         # Determine truthful delivered vs generated text for conversation history & remote assessment
@@ -2592,7 +2559,7 @@ class Hal9000Assistant:
         if (
             llm_error_count == 0
             and not self.local_only
-            and use_local_smollm3_primary
+            and use_local_primary
             and not self._cancel_current
             and turn_delivery_status in ("completed", "partially_delivered")
         ):
@@ -2721,7 +2688,7 @@ class Hal9000Assistant:
         await self._flush_background_tasks(timeout=0.5)
 
         # Enqueue background turn digest and cognitive jobs when not using SecondThoughtController
-        if not use_local_smollm3_primary:
+        if not use_local_primary:
             self._enqueue_post_turn_cognition(user_text, hal_reply)
 
     def _enqueue_post_turn_cognition(self, user_text: str, hal_reply: str):
@@ -2815,7 +2782,7 @@ class Hal9000Assistant:
 
     async def enter_sleep(self):
         """Enter sleep mode: mute mic, cancel TTS, stop VAD processing, launch sleep background task."""
-        if self.is_sleeping:
+        if self.is_sleeping or self.silent_chat.active:
             return
         if self._turn_active or self.audio_ctrl.is_playing:
             self.abort_active_speech("sleep_requested")
@@ -3014,19 +2981,15 @@ class Hal9000Assistant:
     def _get_status_dict(self) -> Dict[str, Any]:
         """Get live status dictionary driven by the single deterministic IndicatorStateResolver."""
         is_playing = bool(getattr(self.audio_ctrl, "is_playing", False))
-        ptt_active = bool(getattr(self.audio_ctrl, "push_to_talk_active", False))
         auto_mode = bool(getattr(self, "auto_mode", True))
-        mic_capturing = bool(self.enabled and not self.is_sleeping and self.mic_enabled and (auto_mode or ptt_active))
-        ptt_ready = bool(self.enabled and not self.is_sleeping and self.mic_enabled and (not auto_mode) and (not ptt_active))
+        mic_capturing = bool(self.enabled and not self.is_sleeping and self.mic_enabled and auto_mode)
 
         self.indicator_resolver.set_enabled(bool(self.enabled))
         self.indicator_resolver.set_sleeping(bool(self.is_sleeping))
         self.indicator_resolver.set_silent_chat(bool(self.silent_chat.active))
         if self.silent_chat.active:
             mic_capturing = False
-            ptt_ready = False
-            ptt_active = False
-        self.indicator_resolver.set_mic_state(capturing=mic_capturing, ptt_ready=ptt_ready)
+        self.indicator_resolver.set_mic_state(capturing=mic_capturing)
         self.indicator_resolver.set_user_speech(bool(getattr(self, "_user_speaking_now", False)) and not self.silent_chat.active)
         if is_playing != self.indicator_resolver.speaking:
             self.indicator_resolver.set_speaking(is_playing and not self.silent_chat.active)
@@ -3048,7 +3011,6 @@ class Hal9000Assistant:
             "muted": is_muted,
             "is_muted": is_muted,
             "mic_enabled": False if self.silent_chat.active else bool(self.mic_enabled),
-            "ptt_active": ptt_active,
             "audio_locked": bool(self.silent_chat.active),
             "health": health_summary,
             "desktop": dict(self.desktop_config),
@@ -3201,23 +3163,8 @@ class Hal9000Assistant:
 
         elif m_type == MessageType.CMD_SET_ENABLED:
             new_enabled = bool(payload.get("enabled", True))
-            self.enabled = new_enabled
-            if not new_enabled:
-                self._cancel_current = True
-                try:
-                    self.tts.cancel()
-                    self.playback.stop()
-                    self.audio_ctrl.notify_playback_stopped()
-                except Exception:
-                    pass
-                reset_payload = self.voice_meter.reset()
-                if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
-                    self.ipc_server.broadcast_event(MessageType.EVT_AUDIO_METER, reset_payload, is_amplitude=True)
-            else:
-                self._cancel_current = False
-                self._last_speech_time = time.monotonic()
-            self._emit_indicator_status()
-            return {"enabled": self.enabled}
+            self._apply_enabled_state(new_enabled)
+            return {"enabled": self.enabled, "status": self._get_status_dict()}
 
         elif m_type == MessageType.CMD_SET_MIC_ENABLED:
             if self.silent_chat.is_audio_locked():
@@ -3232,23 +3179,30 @@ class Hal9000Assistant:
             return {"mic_enabled": self.mic_enabled}
 
         elif m_type == MessageType.CMD_ENTER_SILENT_CHAT:
+            if not self.enabled:
+                return {"silent_chat_active": False, "reason": "disabled", "status": self._get_status_dict()}
+            # Silent Chat mode requires HAL 9000 to be awake (not sleeping)
+            if self.is_sleeping:
+                self.is_sleeping = False
+                try:
+                    self.sleep_manager.request_wake()
+                except Exception:
+                    pass
+                self.indicator_resolver.set_sleeping(False)
             prev_muted = bool(getattr(self.metered_playback, "muted", False)) if hasattr(self, "metered_playback") else False
             prev_mic = bool(self.mic_enabled)
-            prev_ptt = bool(getattr(self.audio_ctrl, "push_to_talk_active", False))
-            res = self.silent_chat.enter(muted=prev_muted, mic_enabled=prev_mic, ptt_active=prev_ptt)
-            # Immediately silence all active/pending audio & release PTT lease
+            res = self.silent_chat.enter(muted=prev_muted, mic_enabled=prev_mic)
+            # Immediately silence all active/pending audio
             self._cancel_current = True
             try:
                 self.tts.cancel()
                 self.playback.stop()
                 self.audio_ctrl.notify_playback_stopped()
-                self.audio_ctrl.push_to_talk_active = False
             except Exception:
                 pass
             if hasattr(self, "metered_playback"):
                 self.metered_playback.muted = True
             if hasattr(self, "ipc_server") and self.ipc_server is not None:
-                self.ipc_server.clear_ptt_lease()
                 self.ipc_server.broadcast_event(MessageType.EVT_AUDIO_METER, self.voice_meter.reset(), is_amplitude=True)
                 self.ipc_server.broadcast_event(MessageType.EVT_PLAYBACK_AMPLITUDE, self.playback_meter.reset(), is_amplitude=True)
             self.mic_enabled = False
@@ -3266,10 +3220,6 @@ class Hal9000Assistant:
                 if hasattr(self, "metered_playback"):
                     self.metered_playback.muted = bool(restored.get("muted", False))
                 self.mic_enabled = bool(restored.get("mic_enabled", True))
-                try:
-                    self.audio_ctrl.push_to_talk_active = bool(restored.get("ptt_active", False))
-                except Exception:
-                    pass
             self._cancel_current = False
             self.indicator_resolver.set_silent_chat(False)
             self._emit_indicator_status()
@@ -3317,25 +3267,9 @@ class Hal9000Assistant:
             trigger_background_doctor_refresh(self, force=True)
             return {"status": "running"}
 
-        elif m_type == MessageType.CMD_TOGGLE_PTT:
-            if self.silent_chat.is_audio_locked():
-                return {"locked": True, "reason": "locked_by_silent_chat", "ptt_active": False, "status": self._get_status_dict()}
-            curr = getattr(self.audio_ctrl, "push_to_talk_active", False)
-            new_val = bool(payload.get("active", not curr))
-            self.audio_ctrl.set_push_to_talk(new_val)
-            self._emit_indicator_status()
-            return {"ptt_active": new_val}
-
-        elif m_type == MessageType.CMD_RENEW_PTT_LEASE:
-            if self.silent_chat.is_audio_locked():
-                return {"locked": True, "reason": "locked_by_silent_chat", "ptt_active": False}
-            duration = float(payload.get("duration", 1.0))
-            is_active = (duration > 0.0)
-            self.audio_ctrl.set_push_to_talk(is_active)
-            self._emit_indicator_status()
-            return {"ptt_active": is_active}
-
         elif m_type == MessageType.CMD_ENTER_SLEEP:
+            if self.silent_chat.active:
+                return {"locked": True, "reason": "locked_by_silent_chat", "is_sleeping": False, "status": self._get_status_dict()}
             if not self.is_sleeping:
                 self._cancel_current = True
                 self.tts.cancel()
@@ -3464,8 +3398,42 @@ class Hal9000Assistant:
             self._turn_active = False
             self.scheduler.on_turn_end()
 
+    def _apply_enabled_state(self, new_enabled: bool) -> None:
+        """Enable or disable HAL 9000 cleanly across both Silent Chat and Vocal modes."""
+        from .ipc.protocol import MessageType
+
+        self.enabled = bool(new_enabled)
+        if not self.enabled:
+            if self.silent_chat.active:
+                res = self.silent_chat.exit(enabled=False, sleeping=bool(self.is_sleeping))
+                restored = res.get("restored")
+                if isinstance(restored, dict):
+                    if hasattr(self, "metered_playback"):
+                        self.metered_playback.muted = bool(restored.get("muted", False))
+                    self.mic_enabled = bool(restored.get("mic_enabled", True))
+                self.indicator_resolver.set_silent_chat(False)
+            if self._active_chat_cancel_scope is not None:
+                try:
+                    self._active_chat_cancel_scope.cancel("hal_disabled")
+                except Exception:
+                    pass
+            self._cancel_current = True
+            try:
+                self.tts.cancel()
+                self.playback.stop()
+                self.audio_ctrl.notify_playback_stopped()
+            except Exception:
+                pass
+            reset_payload = self.voice_meter.reset()
+            if hasattr(self, "ipc_server") and self.ipc_server is not None and self.ipc_server.client_count > 0:
+                self.ipc_server.broadcast_event(MessageType.EVT_AUDIO_METER, reset_payload, is_amplitude=True)
+        else:
+            self._cancel_current = False
+            self._last_speech_time = time.monotonic()
+        self._emit_indicator_status()
+
     def _keyboard_listener(self):
-        """Listens for user commands from stdin (Push-to-Talk, Mute, Cancel, Sleep, Quit)."""
+        """Listens for user commands from stdin (F9 Enable/Disable, Mute, Cancel, Sleep, Quit)."""
         import termios
         import tty
         import select
@@ -3491,7 +3459,9 @@ class Hal9000Assistant:
                     if self.is_sleeping:
                         self.sleep_manager.request_wake()
                     break
-                elif ch in ('s', 'S'):  # Toggle sleep
+                elif ch in ('s', 'S'):  # Toggle sleep (only in vocal mode)
+                    if self.silent_chat.active:
+                        continue
                     self._cancel_current = True
                     self.tts.cancel()
                     self.playback.stop()
@@ -3508,12 +3478,11 @@ class Hal9000Assistant:
                     seq = ch
                     while _sel.select([sys.stdin], [], [], 0.05)[0]:
                         seq += sys.stdin.read(1)
-                    if "[20~" in seq or "OP" in seq or "[19~" in seq:
-                        # F9 key detected in terminal! Launch or toggle GUI
-                        import subprocess
-                        subprocess.Popen(["hal9000-inside", "gui", "--toggle"])
+                    if "[20~" in seq:
+                        # F9 key toggles HAL 9000 enabled state
+                        self._apply_enabled_state(not self.enabled)
                 elif self.is_sleeping:
-                    # While asleep, ignore all other keys except Q, S, and B
+                    # While asleep, ignore all other keys except Q, S, B, and F9
                     continue
                 elif ch in ('c', 'C'):  # Cancel
                     self._cancel_current = True
@@ -3522,27 +3491,14 @@ class Hal9000Assistant:
                     self.audio_ctrl.notify_playback_stopped()
                     self.ui.set_state("LISTENING")
                 elif ch in ('m', 'M'):  # Toggle microphone mute
+                    if self.silent_chat.is_audio_locked():
+                        continue
                     is_muted = not self.audio_ctrl.muted
                     self.audio_ctrl.set_muted(is_muted)
                     if is_muted:
                         self.ui.set_state("MUTED")
                     else:
                         self.ui.set_state("LISTENING", "Microphone unmuted")
-                if ch in ('m', 'M') and self.silent_chat.is_audio_locked():
-                    continue
-                if ch == ' ' and self.silent_chat.is_audio_locked():
-                    continue
-                if ch == ' ':  # Space (Push-to-Talk toggle or manual utterance trigger)
-                    # If currently muted, un-mute first
-                    if self.audio_ctrl.muted:
-                        self.audio_ctrl.set_muted(False)
-
-                    is_ptt = not self.audio_ctrl.push_to_talk_active
-                    self.audio_ctrl.set_push_to_talk(is_ptt)
-                    if is_ptt:
-                        self.ui.set_state("PTT")
-                    else:
-                        self.ui.set_state("LISTENING")
         except Exception:
             pass
         finally:
@@ -3559,7 +3515,7 @@ class Hal9000Assistant:
         with EVT_CHAT_DONE (channel='text'). Never triggers audio playback.
         """
         from .ipc.protocol import MessageType
-        from .llm.prompts import build_local_smollm3_messages
+        from .llm.prompts import build_conversation_messages
 
         self._turn_sequence += 1
         turn_seq = self._turn_sequence
@@ -3573,9 +3529,10 @@ class Hal9000Assistant:
         try:
             if not self.current_episode_id:
                 self.current_episode_id = self.memory.start_episode(topic_summary="Unified voice & silent chat session")
-            self.memory.add_turn("user", user_text, episode_id=self.current_episode_id)
+            self.memory.record_turn("user", user_text, session_id=self.current_episode_id or "default")
         except Exception as exc:
             logger.debug(f"Silent chat user turn persistence warning: {exc}")
+        log_dialogue_turn("user", user_text, status="silent_chat")
 
         if hasattr(self, "ipc_server") and self.ipc_server is not None:
             self.ipc_server.broadcast_event(
@@ -3583,39 +3540,59 @@ class Hal9000Assistant:
                 {"speaker": "You", "role": "user", "text": user_text, "channel": "text", "ts": time.time()},
             )
 
-        memories = []
-        try:
-            deadline_sec = max(0.05, float(self.retrieval_deadline_ms) / 1000.0)
-            memories = await asyncio.wait_for(
-                asyncio.to_thread(self.memory.search, user_text, 4),
-                timeout=deadline_sec,
-            )
-        except Exception:
-            memories = []
+        async def _sc_search():
+            try:
+                deadline_sec = max(0.05, float(self.retrieval_deadline_ms) / 1000.0)
+                return await asyncio.wait_for(
+                    asyncio.to_thread(self.memory.search, user_text, 4),
+                    timeout=deadline_sec,
+                )
+            except Exception:
+                return []
 
-        recent_turns = []
-        try:
-            recent_turns = self.memory.get_recent_turns(limit=8)
-        except Exception:
-            recent_turns = []
+        async def _sc_recent():
+            try:
+                return await asyncio.to_thread(self.memory.get_recent_turns, 8)
+            except Exception:
+                return []
+
+        memories, recent_turns = await asyncio.gather(_sc_search(), _sc_recent())
+
+        history_turns = recent_turns
+        if (
+            history_turns
+            and history_turns[-1].get("role") == "user"
+            and history_turns[-1].get("content", "").strip() == user_text
+        ):
+            history_turns = history_turns[:-1]
 
         custom_persona = (
             self.system_prompt
-            if (self.system_prompt and self.system_prompt != HAL9000_SYSTEM_PROMPT)
+            if (
+                self.system_prompt
+                and self.system_prompt != HAL9000_SYSTEM_PROMPT
+                and "spoken sentences" not in self.system_prompt.lower()
+            )
             else None
         )
         persona_state_text = self.persona_store.format_for_prompt() if hasattr(self, "persona_store") else ""
-        messages = build_local_smollm3_messages(
+        messages = build_conversation_messages(
             remote_context=self.context_manager.remote_context,
             local_context=self.context_manager.local_context,
             persona=custom_persona,
             memories=memories,
-            recent_turns=recent_turns[:-1] if recent_turns else [],
+            recent_turns=history_turns,
             user_question=user_text,
             persona_state=persona_state_text,
+            kv_cache_friendly=True,
+            silent_chat=True,
         )
 
-        target = getattr(self.router, "local_client", None) or self.router
+        target = (
+            self.router
+            if hasattr(self.router, "stream_response")
+            else (getattr(self.router, "local_client", None) or self.router)
+        )
         full_reply = ""
         cancelled = False
         try:
@@ -3623,11 +3600,11 @@ class Hal9000Assistant:
             self._emit_indicator_status()
             async for chunk in target.stream_response(
                 messages,
-                max_tokens=256,
+                max_tokens=1024,
                 temperature=0.2,
                 cancel_scope=cancel_scope,
             ):
-                if cancel_scope.cancelled:
+                if cancel_scope.is_cancelled:
                     cancelled = True
                     break
                 if chunk:
@@ -3637,6 +3614,8 @@ class Hal9000Assistant:
                             MessageType.EVT_CHAT_CHUNK,
                             {"message_id": message_id, "turn_id": turn_id, "chunk": chunk},
                         )
+            if cancel_scope.is_cancelled:
+                cancelled = True
         except asyncio.CancelledError:
             cancelled = True
         except Exception as exc:
@@ -3653,9 +3632,16 @@ class Hal9000Assistant:
         channel = "partial" if (cancelled and clean_reply) else ("text" if clean_reply else "not_delivered")
         if clean_reply:
             try:
-                self.memory.add_turn("assistant", clean_reply, episode_id=self.current_episode_id)
-            except Exception:
-                pass
+                self.memory.record_turn(
+                    "assistant",
+                    clean_reply,
+                    session_id=self.current_episode_id or "default",
+                    delivery_status="interrupted" if cancelled else "completed",
+                    turn_id=turn_id,
+                )
+            except Exception as exc:
+                logger.debug(f"Silent chat assistant turn persistence warning: {exc}")
+            log_dialogue_turn("hal 9000", clean_reply, status=f"silent_chat:{channel}")
             if hasattr(self, "ipc_server") and self.ipc_server is not None:
                 self.ipc_server.broadcast_event(
                     MessageType.EVT_DIALOGUE,

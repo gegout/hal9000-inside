@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from hal9000_inside.llm.intent import classify_turn_intent
-from hal9000_inside.llm.prompts import build_local_smollm3_messages
+from hal9000_inside.llm.prompts import build_conversation_messages
 from hal9000_inside.llm.turn_context import build_turn_context
 from hal9000_inside.memory.store import MemoryStore
 from hal9000_inside.speech_norm import (
@@ -90,7 +90,7 @@ def test_cedric_corpus_prompt_and_intent_contracts(tmp_path: Path) -> None:
                     assert tctx.needs_research is item["needs_research"], f"Research mismatch on {item['id']}"
 
                 # Verify prompt assembly follows Stage 5 contract
-                msgs = build_local_smollm3_messages(
+                msgs = build_conversation_messages(
                     remote_context="Active topic: Cédric profile.",
                     local_context="Style: concise.",
                     persona_instructions="You are HAL 9000.",

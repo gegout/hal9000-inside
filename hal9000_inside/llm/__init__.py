@@ -20,7 +20,7 @@ from .local_server import (
 )
 from .prompts import (
     DEFAULT_HAL_PERSONA_INSTRUCTIONS,
-    build_local_smollm3_messages,
+    build_conversation_messages,
     format_authoritative_memories_message,
 )
 from .router import LLMRouter, ConnectivityMonitor, DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL
@@ -39,7 +39,7 @@ __all__ = [
     "build_engine_environment",
     "verify_model_file",
     "DEFAULT_HAL_PERSONA_INSTRUCTIONS",
-    "build_local_smollm3_messages",
+    "build_conversation_messages",
     "format_authoritative_memories_message",
     "load_openrouter_api_key",
     "load_system_prompt",

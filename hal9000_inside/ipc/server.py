@@ -5,7 +5,6 @@ Guarantees:
 - Non-blocking writes: slow or hanging clients never block HAL audio/cognitive threads.
 - Bounded client queues with drop-oldest for high-frequency amplitude events.
 - Monotonic sequence numbers and snapshot generation on initial connection.
-- Clean lease management for PTT (Push-To-Talk) safety.
 """
 
 from __future__ import annotations
@@ -70,8 +69,6 @@ class IpcServer:
         self._client_queues: Dict[asyncio.StreamWriter, asyncio.Queue] = {}
         self._seq = 0
         self._running = False
-        self._ptt_lease_expiry: float = 0.0
-        self._ptt_lease_duration = 1.0  # seconds
 
     @property
     def running(self) -> bool:
@@ -80,10 +77,6 @@ class IpcServer:
     @property
     def client_count(self) -> int:
         return len(self._clients)
-
-    @property
-    def is_ptt_lease_active(self) -> bool:
-        return time.monotonic() < self._ptt_lease_expiry
 
     async def start(self) -> None:
         """Start listening on the Unix domain socket."""
@@ -160,16 +153,6 @@ class IpcServer:
                     pass
         logger.info("HAL 9000 IPC Server stopped")
 
-    def renew_ptt_lease(self, duration: Optional[float] = None) -> bool:
-        """Renew the PTT lease from a GUI hold."""
-        d = duration if duration is not None else self._ptt_lease_duration
-        self._ptt_lease_expiry = time.monotonic() + d
-        return True
-
-    def clear_ptt_lease(self) -> None:
-        """Explicitly clear the PTT lease (e.g. button release or window focus lost)."""
-        self._ptt_lease_expiry = 0.0
-
     @staticmethod
     def _filter_panel_snapshot(snapshot_data: Dict[str, Any]) -> Dict[str, Any]:
         """Return only non-sensitive status/health/desktop fields for panel clients."""
@@ -244,8 +227,6 @@ class IpcServer:
                 await writer.wait_closed()
             except Exception:
                 pass
-            # If PTT was held by this client, clear the lease for safety
-            self.clear_ptt_lease()
 
     async def _client_writer_loop(
         self, writer: asyncio.StreamWriter, queue: asyncio.Queue
@@ -295,26 +276,6 @@ class IpcServer:
                 if telemetry_only and isinstance(snapshot_data, dict):
                     snapshot_data = self._filter_panel_snapshot(snapshot_data)
                 reply_payload = snapshot_data
-
-        elif m_type == MessageType.CMD_RENEW_PTT_LEASE:
-            duration = float(msg.payload.get("duration", 1.0))
-            self.renew_ptt_lease(duration)
-            reply_payload = {"lease_active": True, "expiry_monotonic": self._ptt_lease_expiry}
-            if self.command_handler:
-                res = self.command_handler(msg)
-                if asyncio.iscoroutine(res):
-                    res = await res
-                if isinstance(res, dict):
-                    reply_payload.update(res)
-
-        elif m_type == MessageType.CMD_TOGGLE_PTT:
-            # Delegate to custom command handler
-            if self.command_handler:
-                res = self.command_handler(msg)
-                if asyncio.iscoroutine(res):
-                    res = await res
-                if isinstance(res, dict):
-                    reply_payload = res
 
         else:
             # Forward other commands to command_handler

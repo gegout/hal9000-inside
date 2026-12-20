@@ -33,7 +33,7 @@ def test_atomic_config_save_and_reload(tmp_path):
     updates = {
         "cli": {
             "brain_view": "full",
-            "push_to_talk": True,
+            "auto_mode": False,
         },
         "engine": {
             "llm": {
@@ -43,13 +43,13 @@ def test_atomic_config_save_and_reload(tmp_path):
     }
     saved = save_config_atomic(updates, config_path=cfg_file)
     assert saved["cli"]["brain_view"] == "full"
-    assert saved["cli"]["push_to_talk"] is True
+    assert saved["cli"]["auto_mode"] is False
     assert saved["engine"]["llm"]["local_port"] == 8399
 
     # Re-reading from disk
     reloaded = load_config(cfg_file)
     assert reloaded["cli"]["brain_view"] == "full"
-    assert reloaded["cli"]["push_to_talk"] is True
+    assert reloaded["cli"]["auto_mode"] is False
     assert reloaded["engine"]["llm"]["local_port"] == 8399
 
 

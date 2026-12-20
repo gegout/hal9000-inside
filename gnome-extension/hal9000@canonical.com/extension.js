@@ -187,7 +187,7 @@ function stateDisplayLabel(resolved, st) {
     case 'listening':
         return st.user_speech_active ? 'Listening (speech)' : 'Listening';
     default:
-        return st.ptt_ready ? 'Idle (PTT ready)' : 'Idle';
+        return 'Idle';
     }
 }
 
@@ -465,8 +465,6 @@ class Hal9000Indicator extends PanelMenu.Button {
             is_muted: false,
             mic_enabled: false,
             mic_capturing: false,
-            ptt_active: false,
-            ptt_ready: false,
             is_sleeping: false,
             is_speaking: false,
             is_thinking: false,
@@ -1225,23 +1223,19 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._enabledSwitch = this._makeSwitchRow('hal-power-symbolic.svg', 'Enabled', state => {
             this._ipc.sendCommand('CMD_SET_ENABLED', {enabled: state});
         });
-        this._muteSwitch = this._makeSwitchRow('hal-speaker-muted-symbolic.svg', 'Mute speaker', state => {
-            this._ipc.sendCommand('CMD_SET_MUTE', {muted: state});
+        this._speakerSwitch = this._makeSwitchRow('hal-speaker-on-symbolic.svg', 'Speaker', state => {
+            this._ipc.sendCommand('CMD_SET_MUTE', {muted: !state});
         }, {lockable: true});
         this._micSwitch = this._makeSwitchRow('hal-mic-on-symbolic.svg', 'Microphone', state => {
             this._ipc.sendCommand('CMD_SET_MIC_ENABLED', {enabled: state, mic_enabled: state});
         }, {lockable: true});
-        this._pttSwitch = this._makeSwitchRow('hal-ptt-symbolic.svg', 'Push-to-talk', state => {
-            this._ipc.sendCommand('CMD_TOGGLE_PTT', {active: state});
-        }, {lockable: true});
         this._sleepSwitch = this._makeSwitchRow('hal-sleep-symbolic.svg', 'Sleep', state => {
             this._ipc.sendCommand(state ? 'CMD_ENTER_SLEEP' : 'CMD_WAKE_UP', {});
-        });
+        }, {lockable: true});
 
         this.menu.addMenuItem(this._enabledSwitch);
-        this.menu.addMenuItem(this._muteSwitch);
+        this.menu.addMenuItem(this._speakerSwitch);
         this.menu.addMenuItem(this._micSwitch);
-        this.menu.addMenuItem(this._pttSwitch);
         this.menu.addMenuItem(this._sleepSwitch);
 
         // Audio restriction explanation & recovery action shown when Silent Chat is active
@@ -1506,10 +1500,6 @@ class Hal9000Indicator extends PanelMenu.Button {
             this._state.mic_capturing = status.mic_capturing;
         else
             this._state.mic_capturing = this._state.enabled && !this._state.is_sleeping && this._state.mic_enabled;
-        if (typeof status.ptt_active === 'boolean')
-            this._state.ptt_active = status.ptt_active;
-        if (typeof status.ptt_ready === 'boolean')
-            this._state.ptt_ready = status.ptt_ready;
         if (typeof status.is_sleeping === 'boolean')
             this._state.is_sleeping = status.is_sleeping;
         if (typeof status.is_speaking === 'boolean')
@@ -1545,7 +1535,6 @@ class Hal9000Indicator extends PanelMenu.Button {
 
         this._state.mic_capturing = capturing;
         this._state.user_speech_active = capturing && Boolean(payload.speech_detected);
-        this._state.ptt_ready = Boolean(payload.ptt_ready);
         this._micLevel = capturing ? clamp01(payload.level) : 0.0;
 
         this._syncResolvedState();
@@ -1712,23 +1701,21 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._syncingSwitches = true;
         try {
             this._enabledSwitch.setToggleState(connected && this._state.enabled);
-            this._muteSwitch.setToggleState(silentChat ? true : this._state.is_muted);
+            this._speakerSwitch.setToggleState(silentChat ? false : (connected && !this._state.is_muted));
             this._micSwitch.setToggleState(silentChat ? false : (connected && this._state.mic_enabled));
-            this._pttSwitch.setToggleState(silentChat ? false : (connected && this._state.ptt_active));
-            this._sleepSwitch.setToggleState(sleeping);
+            this._sleepSwitch.setToggleState(silentChat ? false : sleeping);
 
             this._enabledSwitch.reactive = connected;
-            this._muteSwitch.reactive = connected && !silentChat;
+            this._speakerSwitch.reactive = connected && !silentChat;
             this._micSwitch.reactive = connected && !silentChat;
-            this._pttSwitch.reactive = connected && !silentChat;
-            this._sleepSwitch.reactive = connected;
+            this._sleepSwitch.reactive = connected && !silentChat;
 
-            if (this._muteSwitch._lockIcon)
-                this._muteSwitch._lockIcon.visible = silentChat;
+            if (this._speakerSwitch._lockIcon)
+                this._speakerSwitch._lockIcon.visible = silentChat;
             if (this._micSwitch._lockIcon)
                 this._micSwitch._lockIcon.visible = silentChat;
-            if (this._pttSwitch._lockIcon)
-                this._pttSwitch._lockIcon.visible = silentChat;
+            if (this._sleepSwitch._lockIcon)
+                this._sleepSwitch._lockIcon.visible = silentChat;
         } finally {
             this._syncingSwitches = false;
         }
@@ -1742,7 +1729,7 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._queueCanvasRedraw();
         this._updateAnimationTimer();
 
-        const micDesc = micCapturing ? 'Mic active' : (this._state.ptt_ready ? 'PTT ready' : 'Mic off');
+        const micDesc = micCapturing ? 'Mic active' : 'Mic off';
         const spkDesc = this._state.is_muted ? 'Muted' : 'Speaker on';
         this.accessible_name = `HAL 9000: ${statusText} (${spkDesc}, ${micDesc})`;
     }

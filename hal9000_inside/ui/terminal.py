@@ -54,7 +54,6 @@ class TerminalUI:
         "IDLE": "⏸️ ",           # Idle / paused
         "SLEEPING": "😴",       # Sleeping
         "MUTED": "🔇",          # Microphone muted
-        "PTT": "🎙️ ",           # Push-to-Talk active
     }
 
     def __init__(
@@ -462,7 +461,7 @@ class TerminalUI:
                 f"{c_bold}{c_white}  \"Good afternoon, gentlemen. I am a HAL 9000 computer.\" {c_reset}",
                 f"{c_bold}{c_red}======================================================{c_reset}",
                 (
-                    f"{c_dim}Controls: [Space] Push-to-Talk | [M] Mute | [C] Cancel | "
+                    f"{c_dim}Controls: [F9] Enable/Disable | [M] Mute | [C] Cancel | "
                     f"[B] Brain ({self._brain_view_mode}) | [S] Sleep | [Q] Quit{c_reset}\n"
                 ),
             ]
@@ -576,7 +575,7 @@ class TerminalUI:
                 self._safe_write_locked(f"{content}\n")
 
     def set_state(self, state: str, detail: str = ""):
-        """Update status emoticon when state changes (THINKING, RESPONDING, ERROR, SLEEPING, MUTED, PTT)."""
+        """Update status emoticon when state changes (THINKING, RESPONDING, ERROR, SLEEPING, MUTED)."""
         with self._io_lock:
             self.current_state = state.upper()
             self._last_live_args = None
@@ -606,9 +605,6 @@ class TerminalUI:
             elif self.current_state == "MUTED":
                 icon = self.STATUS_ICONS["MUTED"]
                 status_desc = f"{c_yellow}Muted (press [M] to unmute){c_reset}"
-            elif self.current_state == "PTT":
-                icon = self.STATUS_ICONS["PTT"]
-                status_desc = f"{c_green}Push-to-Talk (listening... press [Space] to finish){c_reset}"
             else:
                 status_desc = clean_detail
 

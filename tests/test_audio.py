@@ -99,18 +99,13 @@ class TestAudio(unittest.TestCase):
         ctrl.set_muted(False)
         self.assertFalse(ctrl.muted)
 
-        # Push to talk in non-auto mode
+        # Auto mode off disables capture
         ctrl.set_auto_mode(False)
         self.assertFalse(ctrl.can_capture())
-        ctrl.set_push_to_talk(True)
-        self.assertTrue(ctrl.push_to_talk_active)
+        ctrl.set_auto_mode(True)
         self.assertTrue(ctrl.can_capture())
-        ctrl.set_push_to_talk(False)
-        self.assertFalse(ctrl.push_to_talk_active)
-        self.assertFalse(ctrl.can_capture())
 
-        # Mute overrides PTT
-        ctrl.set_push_to_talk(True)
+        # Mute disables capture
         ctrl.set_muted(True)
         self.assertFalse(ctrl.can_capture())
 

@@ -3,7 +3,7 @@
 Full system settings implementation using Adw.PreferencesPage and Adw.PreferencesGroup:
 - Models & Connections (Local OpenAI-compatible inference endpoint, model, port, remote model)
 - Voice & Audio (ALSA capture/playback devices, VAD thresholds, barge-in)
-- Dialogue (Auto mode, PTT trigger, word limits)
+- Dialogue (Continuous voice, inactivity sleep)
 - Memory (Vector dim, top-k retrieval, Qdrant distance)
 - Research & Tools (Wikipedia language, timeouts, caching, concurrency)
 - Cognition & Dreams (Sleep duration, token budget, web fetch limit)
@@ -408,7 +408,7 @@ class SettingsView(Gtk.Box):
         # Auto Mode Switch
         auto_row = Adw.SwitchRow()
         auto_row.set_title("Continuous Voice (Auto)")
-        auto_row.set_subtitle("Listen continuously without holding PTT")
+        auto_row.set_subtitle("Listen continuously when microphone is enabled in vocal mode")
         auto_row.set_active(self._effective_config.get("cli", {}).get("auto_mode", True))
         auto_row.connect("notify::active", lambda r, p: self._mark_dirty("cli", "auto_mode", r.get_active()))
         group.add(auto_row)

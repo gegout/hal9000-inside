@@ -8,8 +8,8 @@ GNOME Shell top-bar indicator) with a clean, resizable Adwaita tabbed window:
 - Settings (Desktop Integration, HAL 9000 System Prompt, Models, Audio, etc.)
 
 Closing the window hides it while keeping HAL 9000 and its GNOME top-bar
-indicator running in the background. F9 or left-clicking the top-bar indicator
-toggles visibility.
+indicator running in the background. Left-clicking the top-bar indicator
+toggles visibility, and F9 toggles HAL 9000 enabled/disabled.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ class HalWindow(Adw.ApplicationWindow):
         # Hide on close instead of terminating the app/daemon
         self.connect("close-request", self._on_close_request)
 
-        # Key controller for F9 toggle & Esc to hide
+        # Key controller for F9 (toggle HAL enabled) & Esc (hide window)
         key_ctrl = Gtk.EventControllerKey.new()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
@@ -114,7 +114,12 @@ class HalWindow(Adw.ApplicationWindow):
         return True
 
     def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
-        if keyval in (Gdk.KEY_F9, Gdk.KEY_Escape):
+        if keyval == Gdk.KEY_F9:
+            app = self.get_application()
+            if app and hasattr(app, "toggle_hal_enabled"):
+                app.toggle_hal_enabled()
+            return True
+        if keyval == Gdk.KEY_Escape:
             self.set_visible(False)
             return True
         return False
@@ -138,6 +143,7 @@ class HalGuiApp(Adw.Application):
         self.window: Optional[HalWindow] = None
         self.chat_window: Optional[SilentChatWindow] = None
         self._pending_silent_chat: bool = False
+        self._hal_enabled: bool = True
         self.client = IpcClient(
             on_event=self._on_ipc_event,
             on_connected=self._on_ipc_connected,
@@ -196,12 +202,19 @@ class HalGuiApp(Adw.Application):
             self.window.present()
         return 0
 
+    def toggle_hal_enabled(self) -> None:
+        """Toggle HAL 9000 enabled/disabled state (bound to F9)."""
+        target = not self._hal_enabled
+        self._hal_enabled = target
+        self.client.send_command(MessageType.CMD_SET_ENABLED, {"enabled": target})
+
     def _open_silent_chat_window(self) -> None:
         if not self.chat_window:
             self.chat_window = SilentChatWindow(
                 self,
                 send_cmd=lambda t, p: self.client.send_command(t, p),
                 on_explicit_close=lambda: self.client.send_command(MessageType.CMD_EXIT_SILENT_CHAT, {}),
+                on_toggle_enabled=self.toggle_hal_enabled,
             )
         self._pending_silent_chat = True
         self.chat_window.set_visible(True)
@@ -236,8 +249,14 @@ class HalGuiApp(Adw.Application):
         payload = msg.payload
 
         if m_type == MessageType.ACK:
+            if "enabled" in payload:
+                self._hal_enabled = bool(payload["enabled"])
+            if isinstance(payload.get("status"), dict) and "enabled" in payload["status"]:
+                self._hal_enabled = bool(payload["status"]["enabled"])
             if self.chat_window:
-                if "silent_chat_active" in payload:
+                if isinstance(payload.get("status"), dict):
+                    self.chat_window.update_hal_status(payload["status"])
+                elif "silent_chat_active" in payload:
                     self.chat_window.set_silent_chat_confirmed(bool(payload["silent_chat_active"]))
                 if isinstance(payload.get("turns"), list):
                     self.chat_window.load_history_turns(
@@ -259,14 +278,22 @@ class HalGuiApp(Adw.Application):
             self.chat_window.append_message(str(payload.get("role", "assistant")), str(payload.get("text", "")))
             return False
 
-        if m_type == MessageType.EVT_STATUS and self.chat_window and "silent_chat_active" in payload:
-            self.chat_window.set_silent_chat_confirmed(bool(payload["silent_chat_active"]))
+        if m_type == MessageType.EVT_DIALOGUE and self.chat_window:
+            self.chat_window.handle_vocal_dialogue_turn(payload)
+
+        if m_type == MessageType.EVT_STATUS:
+            if "enabled" in payload:
+                self._hal_enabled = bool(payload["enabled"])
+            if self.chat_window:
+                self.chat_window.update_hal_status(payload)
 
         if not self.window:
             if m_type == MessageType.SNAPSHOT and self.chat_window:
                 status = payload.get("status", {})
-                if isinstance(status, dict) and "silent_chat_active" in status:
-                    self.chat_window.set_silent_chat_confirmed(bool(status["silent_chat_active"]))
+                if isinstance(status, dict):
+                    if "enabled" in status:
+                        self._hal_enabled = bool(status["enabled"])
+                    self.chat_window.update_hal_status(status)
                 dlg = payload.get("dialogue", [])
                 if dlg:
                     self.chat_window.load_history_turns(dlg, has_more=False)
@@ -275,9 +302,11 @@ class HalGuiApp(Adw.Application):
         if m_type == MessageType.SNAPSHOT:
             status = payload.get("status", {})
             if isinstance(status, dict):
+                if "enabled" in status:
+                    self._hal_enabled = bool(status["enabled"])
                 self.window.update_status(status)
-                if self.chat_window and "silent_chat_active" in status:
-                    self.chat_window.set_silent_chat_confirmed(bool(status["silent_chat_active"]))
+                if self.chat_window:
+                    self.chat_window.update_hal_status(status)
             for turn in payload.get("dialogue", []):
                 self.window.dialogue_view.add_turn(turn)
             mind_events = payload.get("mind", [])

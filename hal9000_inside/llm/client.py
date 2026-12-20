@@ -331,6 +331,8 @@ class LLMClient:
         }
         if stop:
             payload["stop"] = stop
+        if self.is_local:
+            payload["cache_prompt"] = True
         if tools:
             payload["tools"] = tools
             if tool_choice:
@@ -452,6 +454,8 @@ class LLMClient:
         }
         if stop:
             payload["stop"] = stop
+        if self.is_local:
+            payload["cache_prompt"] = True
         target_model_lower = (model or self.model or "").lower()
         force_no_thinking = self.is_local or "gemma4" in target_model_lower or "gemma-4" in target_model_lower
         if force_no_thinking:
@@ -507,7 +511,7 @@ class LLMClient:
                     raise RuntimeError(f"{prefix} stream error (HTTP {response.status_code}): {err_text}")
 
                 async for line in response.aiter_lines():
-                    if cancel_scope is not None and getattr(cancel_scope, "cancelled", False):
+                    if cancel_scope is not None and getattr(cancel_scope, "is_cancelled", False):
                         return
                     if not line:
                         continue

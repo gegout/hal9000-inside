@@ -21,7 +21,7 @@ from hal9000_inside.cognition.second_thought import (
     SecondThoughtDecision,
 )
 from hal9000_inside.cognition.sleep import SleepBudget, SleepManager
-from hal9000_inside.llm.prompts import build_local_smollm3_messages
+from hal9000_inside.llm.prompts import build_conversation_messages
 from hal9000_inside.memory.store import MemoryStore
 from hal9000_inside.speech_norm import (
     finalize_complete_sentences,
@@ -188,7 +188,7 @@ def test_stage5_local_smollm3_prompt_contract_order_and_isolation() -> None:
         {"role": "user", "content": "I am testing my System76 laptop."},
         {"role": "assistant", "content": "Understood. Your System76 laptop is ready for testing."},
     ]
-    messages = build_local_smollm3_messages(
+    messages = build_conversation_messages(
         remote_context="Active topic: System76 local inference.",
         local_context="Topic: System76 laptop. Style: concise.",
         persona_instructions="You are HAL 9000. Be calm and concise.",

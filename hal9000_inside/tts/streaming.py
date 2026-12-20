@@ -517,6 +517,22 @@ _MULTI_DOT_ABBREV_RE = re.compile(
 _URL_TAIL_RE = re.compile(r"(?:https?://\S+|www\.\S+|\b[a-z0-9\-]+\.(?:com|org|net|io|ai|edu|gov|space)\S*)$", re.IGNORECASE)
 
 
+_FIRST_PHRASE_BREAK_STARTERS = frozenset({
+    "regarding", "about", "with", "for", "from", "when", "while", "where",
+    "that", "which", "because", "since", "until", "unless", "although",
+    "and", "but", "or", "so", "to", "in", "on", "at", "across", "without",
+    "before", "after", "during", "into", "onto", "allowing", "providing",
+})
+
+_WEAK_TRAILING_WORDS = frozenset({
+    "the", "a", "an", "my", "your", "our", "his", "her", "its", "their",
+    "this", "that", "these", "those", "of", "to", "in", "for", "with",
+    "on", "at", "by", "from", "as", "is", "are", "am", "was", "were",
+    "be", "been", "being", "will", "shall", "may", "can", "could", "would",
+    "should", "have", "has", "had", "do", "does", "did", "not", "no",
+})
+
+
 class SentenceClauseStreamSegmenter:
     """Incremental sentence and safe-clause segmenter.
 
@@ -537,14 +553,16 @@ class SentenceClauseStreamSegmenter:
         clause_min_words: int = 12,
         clause_min_chars: int = 75,
         clause_lookahead_words: int = 2,
-        first_clause_min_words: int = 5,
-        first_clause_min_chars: int = 32,
+        first_clause_min_words: int = 4,
+        first_clause_min_chars: int = 22,
+        first_phrase_max_words: int = 7,
     ) -> None:
         self.clause_min_words = clause_min_words
         self.clause_min_chars = clause_min_chars
         self.clause_lookahead_words = clause_lookahead_words
         self.first_clause_min_words = first_clause_min_words
         self.first_clause_min_chars = first_clause_min_chars
+        self.first_phrase_max_words = first_phrase_max_words
         self._emitted_any: bool = False
         self._sanitizer = StreamingTokenSanitizer()
         self._buf = ""
@@ -645,10 +663,11 @@ class SentenceClauseStreamSegmenter:
         # For the opening clause of a turn, use lower threshold so Piper TTS synthesis starts immediately
         eff_min_words = self.first_clause_min_words if not self._emitted_any else self.clause_min_words
         eff_min_chars = self.first_clause_min_chars if not self._emitted_any else self.clause_min_chars
+        eff_lookahead = 1 if not self._emitted_any else self.clause_lookahead_words
 
         # Prefer strong clause delimiters first (';', '—', '–', ':'), then ', '
         for pattern, min_words, min_chars in (
-            (re.compile(r"(?:;\s+|\s+[—–]\s+|:\s+)"), max(4 if not self._emitted_any else 7, eff_min_words - 2), max(22 if not self._emitted_any else 45, eff_min_chars - 12)),
+            (re.compile(r"(?:;\s+|\s+[—–]\s+|:\s+)"), max(3 if not self._emitted_any else 7, eff_min_words - 1), max(16 if not self._emitted_any else 45, eff_min_chars - 6)),
             (re.compile(r",\s+"), eff_min_words, eff_min_chars),
         ):
             for match in pattern.finditer(text):
@@ -659,7 +678,7 @@ class SentenceClauseStreamSegmenter:
                 right_words = right.split()
                 if (
                     (len(left_words) >= min_words or len(left) >= min_chars)
-                    and len(right_words) >= self.clause_lookahead_words
+                    and len(right_words) >= eff_lookahead
                 ):
                     # Avoid splitting inside URLs or numeric lists like "1, 2, 3"
                     if left and left[-1].isdigit() and right and right[0].isdigit():
@@ -671,6 +690,35 @@ class SentenceClauseStreamSegmenter:
                     if left.count("(") > left.count(")"):
                         continue
                     return match.end() - 1
+
+        # For the very first segment only: if no punctuation has arrived yet, split at a
+        # natural prosodic phrase boundary (e.g. before a preposition/conjunction) so TTS
+        # begins synthesizing within ~50ms of the first token instead of waiting for a period.
+        if not self._emitted_any:
+            matches = list(re.finditer(r"\S+", text))
+            # Require at least one trailing token after the cut so the boundary word is complete
+            if len(matches) >= self.first_clause_min_words + 1:
+                for idx in range(self.first_clause_min_words, len(matches)):
+                    next_word_clean = re.sub(r"[^a-z]", "", matches[idx].group(0).lower())
+                    prev_word_clean = re.sub(r"[^a-z]", "", matches[idx - 1].group(0).lower())
+                    left_end = matches[idx - 1].end()
+                    if (
+                        next_word_clean in _FIRST_PHRASE_BREAK_STARTERS
+                        and prev_word_clean not in _WEAK_TRAILING_WORDS
+                        and left_end >= self.first_clause_min_chars
+                    ):
+                        left_sub = text[:left_end]
+                        if left_sub.count("(") <= left_sub.count(")"):
+                            return left_end - 1
+
+                # Hard cap for punctuation-free opening sentences so first audio never stalls
+                if len(matches) >= self.first_phrase_max_words + 1:
+                    for idx in range(self.first_phrase_max_words - 1, self.first_clause_min_words - 1, -1):
+                        prev_word_clean = re.sub(r"[^a-z]", "", matches[idx - 1].group(0).lower())
+                        if prev_word_clean not in _WEAK_TRAILING_WORDS:
+                            left_end = matches[idx - 1].end()
+                            if text[:left_end].count("(") <= text[:left_end].count(")"):
+                                return left_end - 1
         return None
 
     def _clean_segment(self, raw_seg: str) -> str:

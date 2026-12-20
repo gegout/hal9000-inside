@@ -1,8 +1,14 @@
 """Authoritative Silent Chat communication mode controller for HAL 9000.
 
+When HAL 9000 is enabled there are only two operating modes:
+1. Silent Chat: chat window is open and active, microphone is off, speaker is muted,
+   and HAL 9000 is awake (not sleeping).
+2. Vocal Mode: chat window is grayed (read-only live transcript) or closed; microphone
+   can be on or off, speaker can be muted or unmuted, and HAL 9000 can sleep or be awake.
+
 Silent Chat is owned by HAL itself (not GUI toggles):
-- Preserves prior audio configuration (muted, mic_enabled, ptt_active).
-- Locks speaker muted=True, microphone=False, push-to-talk=False while active.
+- Preserves prior audio configuration (muted, mic_enabled).
+- Locks speaker muted=True and microphone=False while active.
 - Invalidates stale playback commands via a monotonic generation counter.
 - Restores prior audio configuration cleanly on explicit exit while respecting
   current enabled/sleeping state and any newer intentional overrides.
@@ -28,7 +34,6 @@ class DeliveryChannel(str, enum.Enum):
 class SavedAudioState:
     muted: bool
     mic_enabled: bool
-    ptt_active: bool
 
 
 class SilentChatController:
@@ -38,7 +43,7 @@ class SilentChatController:
         self._active: bool = bool(start_active)
         self._generation_id: int = 1 if start_active else 0
         self._saved: Optional[SavedAudioState] = (
-            SavedAudioState(muted=False, mic_enabled=True, ptt_active=False) if start_active else None
+            SavedAudioState(muted=False, mic_enabled=True) if start_active else None
         )
         self._overrides: Dict[str, bool] = {}
 
@@ -60,13 +65,12 @@ class SilentChatController:
     def is_playback_generation_valid(self, gen_id: int) -> bool:
         return (not self._active) and (gen_id == self._generation_id)
 
-    def enter(self, *, muted: bool, mic_enabled: bool, ptt_active: bool) -> Dict[str, Any]:
+    def enter(self, *, muted: bool, mic_enabled: bool) -> Dict[str, Any]:
         """Enter Silent Chat, preserving the previous audio configuration once."""
         if not self._active:
             self._saved = SavedAudioState(
                 muted=bool(muted),
                 mic_enabled=bool(mic_enabled),
-                ptt_active=bool(ptt_active),
             )
             self._overrides.clear()
             self._active = True
@@ -79,7 +83,7 @@ class SilentChatController:
 
     def record_intentional_override(self, key: str, value: bool) -> None:
         """Record an explicit settings change made while in Silent Chat for restore."""
-        if key in ("muted", "mic_enabled", "ptt_active"):
+        if key in ("muted", "mic_enabled"):
             self._overrides[key] = bool(value)
 
     def exit(self, *, enabled: bool = True, sleeping: bool = False) -> Dict[str, Any]:
@@ -94,14 +98,9 @@ class SilentChatController:
                 "generation_id": self._generation_id,
             }
 
-        saved = self._saved or SavedAudioState(muted=False, mic_enabled=True, ptt_active=False)
+        saved = self._saved or SavedAudioState(muted=False, mic_enabled=True)
         restored_muted = self._overrides.get("muted", saved.muted)
         restored_mic = self._overrides.get("mic_enabled", saved.mic_enabled)
-        restored_ptt = self._overrides.get("ptt_active", saved.ptt_active)
-
-        # Respect current disabled or sleeping state (never unexpectedly re-arm audio)
-        if not enabled or sleeping:
-            restored_ptt = False
 
         self._active = False
         self._saved = None
@@ -113,7 +112,6 @@ class SilentChatController:
             "restored": {
                 "muted": restored_muted,
                 "mic_enabled": restored_mic,
-                "ptt_active": restored_ptt,
             },
             "generation_id": self._generation_id,
         }

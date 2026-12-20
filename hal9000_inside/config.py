@@ -29,8 +29,7 @@ DEFAULT_CONFIG_TOML = """# =====================================================
 # Layer 1: CLI & Interface Parameters
 # ------------------------------------------------------------------------------
 [cli]
-auto_mode = true                  # Auto conversation mode with continuous voice detection (false = push-to-talk)
-push_to_talk = false              # Explicit push-to-talk key trigger mode
+auto_mode = true                  # Auto conversation mode with continuous voice detection
 brain_view = "compact"            # Brain activity stdout view: "compact" | "full" | "off"
 brain_log = ""                    # Optional append-only JSONL log path for brain activity events
 local_engine = "auto"             # Bundled SmolLM3 engine: "intel-cpu" | "intel-gpu" | "nvidia-gpu" | "auto"

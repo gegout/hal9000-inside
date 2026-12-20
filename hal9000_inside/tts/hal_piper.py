@@ -134,10 +134,31 @@ class HalPiperTTS:
             self._voice.synthesize_wav(text, wav_file)
         return buf.getvalue()
 
+    def synthesize_stream_pcm(self, text: str):
+        """Yield raw 16-bit mono 22,050 Hz PCM chunks directly from Piper without WAV overhead."""
+        if not text or not re.search(r'[a-zA-Z0-9]', text):
+            return
+        if not self._voice:
+            self.load()
+        for chunk in self._voice.synthesize(text):
+            if self._cancelled:
+                break
+            data = getattr(chunk, "audio_int16_bytes", None)
+            if data:
+                yield data
+
     def synthesize_raw_pcm(self, text: str) -> bytes:
-        """Synthesize text into raw 16-bit mono 22,050 Hz PCM bytes."""
+        """Synthesize text into raw 16-bit mono 22,050 Hz PCM bytes directly (no WAV encode/decode)."""
         if not text or not re.search(r'[a-zA-Z0-9]', text):
             return b""
+        if not self._voice:
+            self.load()
+        if hasattr(self._voice, "synthesize"):
+            return b"".join(
+                chunk.audio_int16_bytes
+                for chunk in self._voice.synthesize(text)
+                if getattr(chunk, "audio_int16_bytes", None)
+            )
         wav_bytes = self.synthesize_wav_bytes(text)
         if not wav_bytes:
             return b""

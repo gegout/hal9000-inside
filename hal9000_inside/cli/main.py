@@ -349,8 +349,6 @@ def cmd_run(args):
         audio_sink = WavFileSink(output_wav_path)
 
     auto_mode = None
-    if getattr(args, "push_to_talk", False):
-        auto_mode = False
 
     try:
         assistant = Hal9000Assistant(
@@ -450,8 +448,6 @@ def cmd_runlocal(args):
         audio_sink = WavFileSink(output_wav_path)
 
     auto_mode = None
-    if getattr(args, "push_to_talk", False):
-        auto_mode = False
 
     cfg_runlocal = cfg.get("cli", {}).get("runlocal", {})
     cfg_llm = cfg.get("engine", {}).get("llm", {})
@@ -648,7 +644,6 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--local-engine", choices=["intel-cpu", "intel-gpu", "nvidia-gpu", "auto"], default=None, help="Bundled llama-server engine selection (default: auto)")
     run_parser.add_argument("--brain-view", choices=["compact", "full", "off"], default=None, help="Brain activity stdout view mode: compact, full, or off (default: compact)")
     run_parser.add_argument("--brain-log", default=None, help="Optional append-only JSONL file path for structured brain activity events")
-    run_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     run_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
     run_parser.add_argument("--model", help="OpenAI-compatible model ID override (e.g. google/gemini-2.5-flash-lite)")
     run_parser.add_argument("--endpoint", help="OpenAI-compatible base URL override (e.g. http://localhost:8336/v1)")
@@ -676,7 +671,6 @@ def build_parser() -> argparse.ArgumentParser:
     runlocal_parser.add_argument("--endpoint", help="Local OpenAI-compatible endpoint URL (default: http://localhost:8336/v1)")
     runlocal_parser.add_argument("--model", help="Local model ID (default: gemma4-e4b)")
     runlocal_parser.add_argument("--system-prompt", "--prompt-file", dest="system_prompt", help="Path to Markdown file describing the system prompt for HAL 9000 (default: models/hal9000/system_prompt.md)")
-    runlocal_parser.add_argument("--push-to-talk", action="store_true", help="Enable push-to-talk instead of auto conversation mode")
     runlocal_parser.add_argument("--device", help="ALSA capture device name (e.g. hw:CARD=Talk,DEV=0 or default)")
     runlocal_parser.add_argument("--input-wav", help="Path to input WAV file to drive session from file instead of microphone")
     runlocal_parser.add_argument("--output-wav", help="Path to output WAV file to record assistant speech instead of speaker")

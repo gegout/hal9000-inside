@@ -184,7 +184,6 @@ class HalfDuplexAudioController:
         self._is_playing = False
         self._playback_end_time = 0.0
         self._muted = False
-        self._push_to_talk_active = False
         self._auto_mode = True
 
     def set_auto_mode(self, enabled: bool):
@@ -192,9 +191,6 @@ class HalfDuplexAudioController:
 
     def set_muted(self, muted: bool):
         self._muted = muted
-
-    def set_push_to_talk(self, active: bool):
-        self._push_to_talk_active = active
 
     def notify_playback_started(self):
         self._is_playing = True
@@ -210,17 +206,13 @@ class HalfDuplexAudioController:
             return False
         if time.monotonic() - self._playback_end_time < self.cooldown_seconds:
             return False
-        if not self._auto_mode and not self._push_to_talk_active:
+        if not self._auto_mode:
             return False
         return True
 
     @property
     def muted(self) -> bool:
         return self._muted
-
-    @property
-    def push_to_talk_active(self) -> bool:
-        return self._push_to_talk_active
 
     @property
     def is_playing(self) -> bool:

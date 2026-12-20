@@ -57,7 +57,6 @@ class VoiceMeterNormalizer:
             "noise_floor": 0.0,
             "is_speaking": False,
             "capturing": False,
-            "ptt_ready": False,
             "speech_detected": False,
             "stale_after_ms": self.stale_after_ms,
         }
@@ -68,7 +67,6 @@ class VoiceMeterNormalizer:
         rms: float,
         noise_floor: float,
         capturing: bool,
-        ptt_ready: bool,
         speech_detected: bool,
         now: float | None = None,
     ) -> Dict[str, Any] | None:
@@ -83,9 +81,7 @@ class VoiceMeterNormalizer:
             self._envelope = 0.0
             if was_nonzero or (ts - self._last_emit_ts) >= self.min_interval_seconds:
                 self._last_emit_ts = ts
-                payload = self.reset()
-                payload["ptt_ready"] = bool(ptt_ready)
-                return payload
+                return self.reset()
             return None
 
         floor = max(float(noise_floor), 8.0)
@@ -114,7 +110,6 @@ class VoiceMeterNormalizer:
             "noise_floor": float(noise_floor),
             "is_speaking": bool(speech_detected),
             "capturing": True,
-            "ptt_ready": bool(ptt_ready),
             "speech_detected": bool(speech_detected),
             "stale_after_ms": self.stale_after_ms,
         }

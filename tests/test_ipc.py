@@ -92,13 +92,6 @@ def test_ipc_server_and_client_roundtrip():
             assert commands_received[0].type == MessageType.CMD_SET_MUTE.value
             assert commands_received[0].payload.get("muted") is True
 
-            # PTT Lease renew and expiry test
-            assert not server.is_ptt_lease_active
-            server.renew_ptt_lease(0.1)
-            assert server.is_ptt_lease_active
-            await asyncio.sleep(0.15)
-            assert not server.is_ptt_lease_active
-
             client.stop()
             await server.stop()
 

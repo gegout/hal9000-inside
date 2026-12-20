@@ -183,13 +183,13 @@ def test_runlocal_low_latency_no_tools_or_post_turn_digest():
         assert "Cedric Jegout" in recorded_reply
         assert "Discovery regarding" not in recorded_reply
 
-        # 2. General question should call llm.generate with tools=None, max_tokens=48, and no post-turn digest
+        # 2. General question should call llm.generate with tools=None, max_tokens=96, and no post-turn digest
         assistant._transcribe = AsyncMock(return_value="One plus one equals what?")
         await assistant._handle_turn(b"\x00" * 3200)
         assert assistant.llm.generate.call_count == 1
         call_kwargs = assistant.llm.generate.call_args.kwargs
         assert call_kwargs["tools"] is None
-        assert call_kwargs["max_tokens"] == 48
+        assert call_kwargs["max_tokens"] == 96
         assert call_kwargs["temperature"] == 0.2
         assert call_kwargs["stop"] == ["\nUser:", "\nUSER:", "\nHAL:", "<|im_end|>"]
         # Verify exact Stage 5 local prompt contract is used and no [System State: ...] header is present

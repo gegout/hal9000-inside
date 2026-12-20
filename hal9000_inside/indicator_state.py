@@ -34,7 +34,6 @@ class IndicatorSnapshot:
     speaking: bool
     user_speech_active: bool
     mic_capturing: bool
-    ptt_ready: bool
     foreground_thinking: bool
     foreground_researching: bool
     silent_chat_active: bool
@@ -50,7 +49,6 @@ class IndicatorSnapshot:
             "is_speaking": self.speaking,
             "user_speech_active": self.user_speech_active,
             "mic_capturing": self.mic_capturing,
-            "ptt_ready": self.ptt_ready,
             "is_thinking": self.foreground_thinking,
             "is_researching": self.foreground_researching,
             "silent_chat_active": self.silent_chat_active,
@@ -69,7 +67,6 @@ class IndicatorStateResolver:
         self.speaking: bool = False
         self.user_speech_active: bool = False
         self.mic_capturing: bool = bool(mic_capturing)
-        self.ptt_ready: bool = False
         self.foreground_thinking: bool = False
         self.foreground_researching: bool = False
         self.silent_chat_active: bool = False
@@ -111,7 +108,6 @@ class IndicatorStateResolver:
             speaking=self.speaking,
             user_speech_active=self.user_speech_active,
             mic_capturing=self.mic_capturing,
-            ptt_ready=self.ptt_ready,
             foreground_thinking=self.foreground_thinking,
             foreground_researching=self.foreground_researching,
             silent_chat_active=self.silent_chat_active,
@@ -123,10 +119,10 @@ class IndicatorStateResolver:
     def set_silent_chat(self, active: bool) -> IndicatorState:
         self.silent_chat_active = bool(active)
         if self.silent_chat_active:
+            self.sleeping = False
             self.speaking = False
             self.user_speech_active = False
             self.mic_capturing = False
-            self.ptt_ready = False
         else:
             self.chat_streaming = False
         return self.resolve()
@@ -157,9 +153,8 @@ class IndicatorStateResolver:
             self.foreground_researching = False
         return self.resolve()
 
-    def set_mic_state(self, *, capturing: bool, ptt_ready: bool = False) -> IndicatorState:
+    def set_mic_state(self, *, capturing: bool) -> IndicatorState:
         self.mic_capturing = bool(capturing)
-        self.ptt_ready = bool(ptt_ready)
         if not self.mic_capturing:
             self.user_speech_active = False
         return self.resolve()

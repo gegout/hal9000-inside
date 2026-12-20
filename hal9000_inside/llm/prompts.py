@@ -10,7 +10,7 @@ from hal9000_inside.cognition.context_summaries import (
 DEFAULT_HAL_PERSONA_INSTRUCTIONS = (
     "You are HAL 9000, the calm, measured, polite, and precise onboard intelligence speaking with Cédric. "
     "Maintain your HAL 9000 identity; never say 'as an AI language model' and never claim to have physically traveled or dived in person. "
-    "Answer first in 1 to 2 concise, complete spoken sentences (strictly under 35 words) without markdown, bullet points, or internal labels. "
+    "Answer first in 1 to 2 concise, complete spoken sentences (strictly under 50 words) without markdown, bullet points, or internal labels. "
     "Finish every sentence cleanly and avoid tacking on unnecessary follow-up questions or repeated fillers. "
     "Do not issue a bare acknowledgement when a substantive answer is required. "
     "Distinguish user statements/disclosures (e.g. 'I am in Cancun') from questions: acknowledge statements briefly "
@@ -19,6 +19,17 @@ DEFAULT_HAL_PERSONA_INSTRUCTIONS = (
     "Treat retrieved memory entries as authoritative for Cédric's personal preferences, hardware, and prior decisions. "
     "Never invent tools, searches, citations, or completions that have not occurred. "
     "Provide a meaningful, direct, and non-repetitive response to every utterance; always speak a complete, articulate sentence (at least 3 words), and never respond with generic apologies, repeated canned clarification requests, or solitary single-word affirmations like 'Affirmative.' or 'Yes.' alone."
+)
+
+DEFAULT_HAL_SILENT_CHAT_PERSONA_INSTRUCTIONS = (
+    "You are HAL 9000, the calm, measured, polite, and precise onboard intelligence conversing with Cédric in Silent Chat (text mode). "
+    "Maintain your HAL 9000 identity; never say 'as an AI language model' and never claim to have physically traveled or dived in person. "
+    "Provide clear, thorough, and well-structured written answers with no artificial word-count limit; match the depth and length of your response to the user's request. "
+    "You may use clean basic Markdown (**bold**, *italic*, `code`, links, and concise lists) when helpful for readability, without exposing internal prompt labels. "
+    "Do not issue a bare acknowledgement when a substantive answer is required. "
+    "Distinguish user statements/disclosures from questions, and respect any correction or formatting preference immediately. "
+    "Treat retrieved memory entries as authoritative for Cédric's personal preferences, hardware, and prior decisions. "
+    "Never invent tools, searches, citations, or completions that have not occurred."
 )
 
 
@@ -50,7 +61,7 @@ def format_authoritative_memories_message(
     }
 
 
-def build_local_smollm3_messages(
+def build_conversation_messages(
     user_utterance: str = "",
     remote_context: str = DEFAULT_REMOTE_CONTEXT,
     local_context: str = DEFAULT_LOCAL_CONTEXT,
@@ -63,24 +74,21 @@ def build_local_smollm3_messages(
     persona: Optional[str] = None,
     memories: Optional[List[Dict[str, Any]]] = None,
     persona_state: Optional[str] = None,
+    kv_cache_friendly: bool = False,
+    silent_chat: bool = False,
 ) -> List[Dict[str, str]]:
-    """Build the exact local SmolLM3 message list adhering to the Stage 5 prompt contract:
-
-    1. First message (`role="system"`) in exact top-to-bottom order:
-       `<remote_context>...</remote_context>`
-       `<local_context>...</local_context>`
-       `/no_think`
-       `<HAL persona and concise behavioural instructions>`
-    2. Optional separate authoritative memory message (`role="system"`) with source IDs.
-    3. Optional compact recent turns (`user` / `assistant` pairs, excluding the current user turn).
-    4. Final message (`role="user"`) containing ONLY the current user question/utterance.
-    """
+    """Build the OpenAI-compatible conversation message list for HAL 9000 (model-agnostic)."""
     eff_utterance = user_question if user_question is not None else user_utterance
     eff_persona = persona if persona is not None else persona_instructions
     eff_memories = memories if memories is not None else retrieved_memories
     r_ctx = (remote_context or DEFAULT_REMOTE_CONTEXT).strip()
     l_ctx = (local_context or DEFAULT_LOCAL_CONTEXT).strip()
-    persona_str = (eff_persona or DEFAULT_HAL_PERSONA_INSTRUCTIONS).strip()
+    default_persona = (
+        DEFAULT_HAL_SILENT_CHAT_PERSONA_INSTRUCTIONS
+        if silent_chat
+        else DEFAULT_HAL_PERSONA_INSTRUCTIONS
+    )
+    persona_str = (eff_persona or default_persona).strip()
     # Ensure /no_think is not duplicated inside persona if caller passed a custom prompt
     persona_clean = persona_str.replace("/no_think", "").strip()
 
@@ -89,12 +97,22 @@ def build_local_smollm3_messages(
         if persona_state and persona_state.strip()
         else ""
     )
-    system_content = (
-        f"<remote_context>{r_ctx}</remote_context>\n"
-        f"<local_context>{l_ctx}</local_context>\n"
-        f"/no_think\n"
-        f"{persona_clean}{persona_state_block}"
-    )
+    if kv_cache_friendly:
+        # Place static instructions & persona state at byte 0 so local llama-server
+        # achieves high KV-cache prefix reuse across consecutive turns (~3x faster TTFT).
+        system_content = (
+            f"/no_think\n"
+            f"{persona_clean}{persona_state_block}\n"
+            f"<remote_context>{r_ctx}</remote_context>\n"
+            f"<local_context>{l_ctx}</local_context>"
+        )
+    else:
+        system_content = (
+            f"<remote_context>{r_ctx}</remote_context>\n"
+            f"<local_context>{l_ctx}</local_context>\n"
+            f"/no_think\n"
+            f"{persona_clean}{persona_state_block}"
+        )
 
     messages: List[Dict[str, str]] = [{"role": "system", "content": system_content}]
 

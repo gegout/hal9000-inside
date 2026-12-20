@@ -18,7 +18,7 @@ from hal9000_inside.cognition.second_thought import (
 )
 from hal9000_inside.cognition.digest import FactToRemember
 from hal9000_inside.cognition.sleep import SleepManager
-from hal9000_inside.llm.prompts import build_local_smollm3_messages
+from hal9000_inside.llm.prompts import build_conversation_messages
 
 
 def test_persona_state_store_persistence_and_prompt_injection(tmp_path: Path):
@@ -37,7 +37,7 @@ def test_persona_state_store_persistence_and_prompt_injection(tmp_path: Path):
     assert "concrete Linux CLI examples" in block
     assert "Onboard Gemma 4" in block
 
-    msgs = build_local_smollm3_messages("Status report, HAL.", persona_state=block)
+    msgs = build_conversation_messages("Status report, HAL.", persona_state=block)
     sys_msg = msgs[0]["content"]
     assert "<persona_state>" in sys_msg
     assert "concrete Linux CLI examples" in sys_msg
