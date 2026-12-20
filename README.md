@@ -17,7 +17,7 @@
   - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from `llama-server` through a pre-segmentation sanitizer (`PreSegmentationSanitizer`), incremental sentence/clause segmenter (`IncrementalSpeechSegmenter`), overlapping `HalPiperTTS` synthesis (`22,050 Hz`), and ordered playback with bounded backpressure queues (`StreamingSpeechPipeline`).
   - **Explicit Barge-In Capability Modes (`--barge-in auto|on|off`)**: Supports full-duplex acoustic barge-in with reference-aligned NLMS echo cancellation and double-talk hysteresis when PipeWire/PulseAudio AEC or a calibrated echo profile (`hal9000-inside calibrate-echo` / `validate-barge-in`) is present, degrading cleanly to safe half-duplex (`off`) otherwise.
   - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only includes what the user actually heard.
-  - Push-to-Talk (`SPACE`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`ESC` / `C`).
+  - Enable/Disable toggle (`F9`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`ESC` / `C`).
 - 🧠 **Practical Brain Activity Rendering (`--brain-view` & `--brain-log`)**
   - **Non-Blocking `🧠` Stdout Blocks**: Renders committed background cognition events (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) above the live terminal status line without competing with dialogue or delaying first-audio latency.
   - **Runtime View Cycling (`B`)**: Switch between `compact` (default), `full`, and `off` at runtime by pressing `B` (ignored during text entry), or set `--brain-view compact|full|off` via CLI / `config.toml`.
@@ -81,6 +81,100 @@
 
 ---
 
+## ⚙️ How HAL 9000 Works
+
+### Operating Modes (2-Mode Model When Enabled)
+
+When HAL 9000 is **enabled** (toggled at any time with **`F9`** or the GNOME top-bar **Enabled** switch), it operates in one of exactly **two modes**:
+
+| Mode | Chat Window | Microphone | Speaker | Sleep | Prompt & Token Budget |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Silent Chat** | Open & active (interactive) | **Off** (locked) | **Muted** (locked) | **Awake** (locked; entering Silent Chat wakes HAL) | Dedicated text prompt (`DEFAULT_HAL_SILENT_CHAT_PERSONA_INSTRUCTIONS`), **no word limit**, `max_tokens=1024`, basic Markdown enabled |
+| **Vocal Mode** | Closed, or open & **grayed** (read-only live voice transcript) | On (listening) or Off | On (**Speaker** toggle ON) or Muted (OFF) | Awake or Sleeping | Concise spoken prompt (`DEFAULT_HAL_PERSONA_INSTRUCTIONS`, **under 50 words**), `max_tokens=96–112`, plain spoken text |
+
+When HAL is in **Vocal Mode** with the chat window open, the window appears grayed and read-only while live `EVT_DIALOGUE` voice turns stream into it so you can read the spoken conversation in real time.
+
+### End-to-End Low-Latency Turn Pipeline
+
+Every spoken turn flows through a pipelined, concurrent architecture designed to minimize time-to-first-audio:
+
+1. **Audio Capture & VAD (`SimpleVAD` + `BiquadHighPass`)**
+   - Captures 16 kHz mono PCM frames (30 ms each), filters chassis rumble/DC bias with a 100 Hz 2nd-order Butterworth high-pass filter, and detects speech start/end against an adaptive noise floor.
+   - Trims excess trailing VAD silence (retaining a 90 ms tail) before speech recognition so the encoder does not waste time on dead silence frames.
+2. **Local Neural Speech Recognition (`ParakeetAdapter` / Myna ONNX)**
+   - Transcribes the utterance locally with Parakeet TDT 0.6B (`int8` ONNX).
+3. **Parallel Pre-Generation Context Assembly**
+   - Concurrently (`asyncio.gather`) runs semantic vector search (`memory.search(user_text, 4)` with a hard 250 ms deadline) and loads recent dialogue turns (`memory.get_recent_turns(...)`) from SQLite while persisting the user turn.
+   - Classifies conversational purpose (`TurnContext`: `social_ack`, `sharing_info`, `correction`, `question`, `request_action`, `task_status_inquiry`). Direct grounded answers (machine clock, confirmed personal memory recall, task status inquiries) can bypass the LLM entirely.
+4. **KV-Cache-Friendly Prompt Construction (`build_conversation_messages`)**
+   - Builds an OpenAI-compatible message list with the **static prefix first** (`/no_think` + persona instructions + `<persona_state>`), followed by dynamic `<remote_context>`, `<local_context>`, retrieved memories, the last 4 turns, and the current user utterance.
+   - Sends `"cache_prompt": true` to the local `llama-server` so the static prefix stays warm in the KV cache across turns (cutting local TTFT by ~3–4×, down to ~95 ms on `gemma4-e4b`).
+5. **Streaming LLM → Early Phrase Segmentation → Direct Piper TTS → Ordered Playback**
+   - Tokens stream incrementally over SSE (`stream=True`) through `StreamingTokenSanitizer` (stripping any `<think>`, `<reasoning>`, `/no_think`, or `[System State]` artifacts) into `SentenceClauseStreamSegmenter`.
+   - For the **first segment only**, the segmenter flushes early at punctuation (`≥ 4` words) or a natural prosodic phrase boundary (`4–7` words, never ending on a weak determiner), handing a short opening phrase to `HalPiperTTS.synthesize_raw_pcm()` (which reads `chunk.audio_int16_bytes` directly from `PiperVoice.synthesize()` with zero WAV encode/decode overhead).
+   - While the opening phrase plays (~1.5–2 s of audio runway), subsequent clauses synthesize and enqueue concurrently over bounded queues (`BoundedSegmentQueue` / `OrderedSpeechQueue`).
+6. **Parallel Background Cognition (`SecondThoughtController` & `ContextSummaryManager`)**
+   - Non-blocking background tasks update `<local_context>`, run rate-limited remote second-thought reflection / deep research (30 s single-flight gate), and persist per-turn telemetry.
+
+---
+
+## 🧠 How Conversation Memory Works (SQLite + Qdrant)
+
+HAL 9000 maintains a **unified, persistent hybrid memory** shared across Vocal Mode, Silent Chat, and application restarts. All data lives locally under `~/.local/share/hal9000-inside/`.
+
+### 1. Structured & Episodic Storage — SQLite (`dialogue_history.db`)
+
+SQLite is the **authoritative source of truth** for exact conversation history, delivery state, telemetry, and metadata across 8 tables:
+
+| Table | Purpose |
+| :--- | :--- |
+| **`turns`** | Chronological verbatim dialogue log (`id`, `timestamp`, `role`, `content`, `session_id`, `proposed_content`, `delivery_status`, `segments_json`). Shared by both Vocal Mode and Silent Chat. |
+| **`speech_segments`** | Per-segment playback tracking (`text`, `state`, `total_samples`, `played_samples`, `delivered_text`) so interrupted replies record only what the user actually heard. |
+| **`episodes`** | Session/episode boundaries and high-level `topic_summary` metadata. |
+| **`memories`** | Durable semantic facts (`id`, `text`, `category`, `provenance`, `confidence`, `salience`, `access_count`, `created_at`, `active`). |
+| **`context_snapshots`** | Persisted rolling summaries (`local_context` and `remote_context`, each strictly bounded to $\le 64$ tokens). |
+| **`internal_assessments`** | Segregated `instant_thought` and `second_thought` operational assessments (kept strictly isolated from user-facing dialogue). |
+| **`turn_telemetry`** | Per-turn latency breakdown (`stt_ms`, `retrieval_ms`, `llm_ms`, `tts_first_audio_ms`, `tts_total_ms`, `stage_timings_json`). |
+| **`schema_version`** | Forward-only schema migration versioning. |
+
+### 2. Semantic Vector Recall — Local Qdrant (`qdrant_storage/`) + Multilingual-E5
+
+For meaning-based recall across sessions, `MemoryStore` embeds every stored memory locally using **Multilingual-E5-Small (ONNX, 384-dimensional vectors)** and indexes it in a local embedded Qdrant collection named **`hal9000_memories`** (Cosine similarity).
+
+- **On Write (`memory.remember`)**:
+  1. Encodes the fact with `embedder.encode_passage(text)`.
+  2. Writes the structured record to SQLite (`memories`) and upserts the matching 384-d point (with the same UUID and payload) into Qdrant (`hal9000_memories`).
+  3. During vocal turns, explicit user preferences, hardware specs, and decisions (e.g., *"Remember that I use Ubuntu 26.04"*, *"My primary code editor is Neovim"*) are extracted automatically in the background.
+- **On Retrieval (`memory.search`)**:
+  1. Encodes the user's utterance with `embedder.encode_query(user_text)` and queries Qdrant (`hal9000_memories`) for top candidates within a hard deadline (default 250 ms).
+  2. Re-ranks candidates by combining semantic similarity, category priority, salience, and recency:
+     $$\text{score} = \text{cosine\_similarity} \times \text{category\_multiplier} \times \bigl(1.0 + 0.2 \cdot \text{salience} + 0.1 \cdot \text{recency\_factor}\bigr)$$
+  3. Injects the top 4 authoritative memories (with provenance and date tags) into the LLM prompt.
+- **Synchronized Corrections & Deletion (`memory.correct` / `memory.forget`)**:
+  - Updating or forgetting a memory mutates **both** SQLite (`memories`) and Qdrant (`hal9000_memories`) and triggers `ContextSummaryManager._on_memory_mutation`, immediately purging deleted or superseded terms from `<local_context>` and `<remote_context>` so stale facts never resurface.
+
+### 3. How the Three Context Layers Work Together Per Turn
+
+```text
+User request arrives (Voice or Silent Chat)
+  │
+  ├─► Layer 1: Short-term dialogue (SQLite `turns`)
+  │     Last 4 turns (`recent_turns[-4:]`) injected verbatim as user/assistant messages
+  │     → Handles pronouns ("it", "that") and immediate follow-ups.
+  │
+  ├─► Layer 2: Rolling topic briefs (SQLite `context_snapshots`)
+  │     `<local_context>` + `<remote_context>` (≤ 64 tokens each) injected in system message
+  │     → Carries the active topic forward once older turns scroll past the last 4 turns.
+  │
+  └─► Layer 3: Long-term semantic memory (Qdrant `hal9000_memories` + SQLite `memories`)
+        Top 4 E5-ranked facts injected as authoritative memories
+        → Recalls preferences, hardware, decisions, and past sessions across restarts.
+```
+
+During idle **Sleep Mode**, the `SleepManager` periodically replays recent `episodes` from SQLite, distills durable facts into `memories` + Qdrant, deduplicates near-identical entries, lowers confidence on contradictions, and consolidates long-term recall automatically.
+
+---
+
 ## 📦 Installation
 
 ### Option 1: Install from Snap Package
@@ -130,7 +224,7 @@ MODEL=google/gemini-2.5-flash-lite
 
 ### 2. Master Configuration (`~/.hal9000-inside/config.toml`)
 On first launch, HAL 9000 Inside automatically generates `~/.hal9000-inside/config.toml` organized into four layers:
-- `[cli]`: `auto_mode`, `push_to_talk`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `barge_in` (`"auto"`, `"on"`, `"off"`), `brain_view` (`"compact"`, `"full"`, `"off"`), `brain_log`, `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
+- `[cli]`: `auto_mode`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `barge_in` (`"auto"`, `"on"`, `"off"`), `brain_view` (`"compact"`, `"full"`, `"off"`), `brain_log`, `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
 - `[environment]`: `data_dir` (`~/.local/share/hal9000-inside`), `myna_socket_path`, `cuda_visible_devices`, `ze_affinity_mask`.
 - `[files]`: `openrouter_config_path`, `system_prompt_path`, `tts_model_path`, `e5_model_dir`, `parakeet_model_dir`.
 - `[engine]`: `[engine.llm]`, `[engine.audio]`, `[engine.sleep]`, `[engine.memory]`, `[engine.wikipedia]`, and `[engine.knowledge]`.
@@ -166,8 +260,8 @@ hal9000-inside run --brain-view compact --brain-log ~/.local/share/hal9000-insid
 hal9000-inside calibrate-echo
 hal9000-inside validate-barge-in
 
-# Push-to-talk mode with custom ALSA capture device
-hal9000-inside run --push-to-talk --device hw:CARD=Talk,DEV=0
+# Custom ALSA capture device
+hal9000-inside run --device hw:CARD=Talk,DEV=0
 ```
 
 ### 3. Start Local-Only Voice Assistant (`runlocal`)
@@ -183,7 +277,7 @@ hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/
 #### Interactive Keyboard Controls (`run` & `runlocal`)
 | Key | Action |
 | :--- | :--- |
-| **`SPACE`** | Trigger Push-to-Talk recording (when in PTT mode) |
+| **`F9`** | Toggle HAL 9000 Enabled / Disabled |
 | **`M`** | Toggle Microphone Mute / Unmute |
 | **`B`** | Cycle Brain Activity View mode (`compact → full → off`, ignored during text entry) |
 | **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode |
@@ -269,7 +363,7 @@ To bind global window toggling to a desktop shortcut:
 4. Set **Command**: `hal9000-inside gui --toggle`.
 5. Set **Shortcut**: e.g. `<Super>h` or `<Super>F9`.
 
-*Note: In-window, pressing <kbd>F9</kbd> toggles window visibility directly. In the terminal session, pressing <kbd>F9</kbd> will launch or toggle the GUI window.*
+*Note: Pressing <kbd>F9</kbd> in the desktop window, Silent Chat window, or terminal toggles HAL 9000 enabled/disabled.*
 
 ### 7. Model Context Protocol Server (`mcp`)
 Run HAL 9000's built-in stdio MCP server for external MCP clients:
