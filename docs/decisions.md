@@ -370,6 +370,15 @@ This document records implementation decisions resolved autonomously during the 
   - Vectorized `BiquadHighPass.process()` via NumPy FIR + causal AR(2) impulse convolution (7.61x faster: 12.215 → 1.606 ms/audio-s; exact within 1 int16 LSB).
   - Configured SQLite WAL/synchronous pragmas once on init, batched `access_count` updates, added `encode_query_cached()` + `query_vector` reuse, and expanded `_warmup_inference_engines()` to warm E5 and Piper TTS.
 
+---
+
+## Decision 25: Run D — v0.9.0 Packaging Alignment and Honest Acceptance Verdict (v0.9.0)
+- **Context**: `snapcraft.yaml` referenced missing `snap_root/runtimes/` and legacy `models/smollm3-3b`, while the host lacks `snapcraft` and a physical acoustic loopback setup.
+- **Resolution**:
+  - Bumped all version metadata to `0.9.0`, removed stale missing `snapcraft.yaml` parts while preserving `base: core24` and `confinement: strict`, and built verified Python wheel & sdist artifacts (`dist/hal9000_inside-0.9.0-py3-none-any.whl`).
+  - Recorded an honest `BLOCKED` release verdict in `docs/reports/v090-final.md` solely for the two host-only operator checks (Snap build & physical acoustic loopback) while documenting all passing automated and real-model benchmark gates.
+
+
 
 
 
