@@ -7,71 +7,72 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
 
-**HAL 9000 Inside** is a real-time, voice-native conversational assistant for Ubuntu Linux inspired by the iconic onboard heuristic computer from *2001: A Space Odyssey*. It combines a **bundled, supervised local SmolLM3-3B inference engine** (`llama-server` in non-reasoning mode across `intel-cpu`, `intel-gpu`, `nvidia-gpu`, and `auto`) with **parallel asynchronous OpenRouter second-thought reflection**, local neural speech recognition (**Myna / Parakeet TDT 0.6B**), persistent hybrid episodic & vector memory (**SQLite + Qdrant + Multilingual-E5**), a four-adapter **Knowledge Client** (Wikipedia, Wikidata, arXiv, Stack Exchange), and authentic **HAL 9000 Piper TTS** synthesis.
+**HAL 9000 Inside** is a real-time, voice- and text-native conversational assistant for Ubuntu Linux inspired by the iconic onboard heuristic computer from *2001: A Space Odyssey*. It is **model-agnostic** for both local and remote inference via standard OpenAI-compatible endpoints (`POST <base_url>/chat/completions`), combining fast local streaming responses (default: `gemma4-e4b` at `http://localhost:8336/v1`, or any local OpenAI-compatible server) with optional parallel asynchronous remote second-thought reflection (default: `gemini-4-neon` / fallback `gemini-2.5-flash`, or any OpenAI-compatible provider such as Gemini, OpenRouter, or OpenAI), local neural speech recognition (**Myna / Parakeet TDT 0.6B**), persistent hybrid episodic & vector memory (**SQLite + local Qdrant + Multilingual-E5**), a four-adapter **Knowledge Client** (Wikipedia, Wikidata, arXiv, Stack Exchange), a **GTK4/Libadwaita desktop GUI & Silent Chat window**, a **GNOME Shell top-bar extension**, and authentic **HAL 9000 Piper ONNX TTS**.
 
 ---
 
 ## ✨ Key Capabilities
 
-- 🎙️ **True Streaming Speech & Calibrated Full-Duplex Barge-In**
-  - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from `llama-server` through a pre-segmentation sanitizer (`PreSegmentationSanitizer`), incremental sentence/clause segmenter (`IncrementalSpeechSegmenter`), overlapping `HalPiperTTS` synthesis (`22,050 Hz`), and ordered playback with bounded backpressure queues (`StreamingSpeechPipeline`).
-  - **Explicit Barge-In Capability Modes (`--barge-in auto|on|off`)**: Supports full-duplex acoustic barge-in with reference-aligned NLMS echo cancellation and double-talk hysteresis when PipeWire/PulseAudio AEC or a calibrated echo profile (`hal9000-inside calibrate-echo` / `validate-barge-in`) is present, degrading cleanly to safe half-duplex (`off`) otherwise.
-  - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only includes what the user actually heard.
-  - Enable/Disable toggle (`F9`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`ESC` / `C`).
+- 🎙️ **True Streaming Speech & Low-Latency Pipeline**
+  - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from any configured local or remote OpenAI-compatible LLM through `StreamingTokenSanitizer`, early-phrase `SentenceClauseStreamSegmenter`, direct `HalPiperTTS` PCM synthesis (`22,050 Hz`, no WAV round-trip), and ordered playback (`StreamingSpeechPipeline`).
+  - **KV-Cache Prefix Reuse**: Places static instructions and persona state at byte 0 (`build_conversation_messages(..., kv_cache_friendly=True)`) and sets `"cache_prompt": true` on local requests so `llama-server` reuses the KV cache across turns.
+  - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only records what the user actually heard.
+  - **Keyboard Controls**: Enable/Disable toggle (`F9`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`C`).
+- 💬 **Two-Mode Architecture (Silent Chat vs. Vocal Mode)**
+  - **Silent Chat**: Dedicated GTK4/Libadwaita chat window (`hal9000-inside chat` or `hal9000-inside gui --silent-chat`). Locks microphone off, speaker muted, and HAL awake; uses a dedicated text prompt with **no word-count limit** (`max_tokens=1024`) and basic Markdown rendering.
+  - **Vocal Mode**: Chat window closed or open & **grayed** (read-only live voice transcript). Microphone, Speaker, and Sleep can be toggled freely; uses a concise spoken prompt (**under 50 words**).
+- 🔌 **Model-Agnostic Local + Remote LLM Routing**
+  - **Any Local OpenAI-Compatible Model**: Connect to `llama-server`, inference snaps, Ollama, vLLM, or any local OpenAI-compatible server via `[engine.llm]` (`local_base_url`, `local_model`) or `--endpoint` / `--model`.
+  - **Any Remote OpenAI-Compatible Provider**: Connect to Google Gemini's OpenAI-compatible API, OpenRouter, OpenAI, or any custom `BASE_URL` + API key for remote reasoning, tool use, and parallel second-thought reflection (`SecondThoughtController`, 30 s single-flight gate).
+  - **Dual Bounded Context Summaries ($\le 64$ Tokens Each)**: Independently maintains and atomically persists `<remote_context>` and `<local_context>` in SQLite (`context_snapshots`), immediately purged on `memory.correct()` or `memory.forget()`.
 - 🧠 **Practical Brain Activity Rendering (`--brain-view` & `--brain-log`)**
-  - **Non-Blocking `🧠` Stdout Blocks**: Renders committed background cognition events (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) above the live terminal status line without competing with dialogue or delaying first-audio latency.
-  - **Runtime View Cycling (`B`)**: Switch between `compact` (default), `full`, and `off` at runtime by pressing `B` (ignored during text entry), or set `--brain-view compact|full|off` via CLI / `config.toml`.
-  - **Append-Only JSONL Audit Log (`--brain-log <path>`)**: Independently writes structured, credential-redacted JSONL cognition events (`0o600` permissions, automatic recovery of incomplete trailing lines on restart, and sequence gap diagnostics) even when `--brain-view off` is selected.
-- 🧠 **Bundled Local SmolLM3-3B + Parallel Remote Second-Thought Architecture**
-  - **Immediate Local Dialogue (`SmolLM3-3B`)**: Every accepted user turn is answered immediately by a bundled, single-owner supervised `llama-server` running `SmolLM3-3B-Q4_K_M.gguf` in verified non-reasoning mode (`--reasoning-budget 0`, `chat_template_kwargs: {"enable_thinking": false}`, `/no_think`).
-  - **Multi-Backend Hardware Discovery (`--local-engine`)**: Supports `intel-cpu` (OpenMP CPU), `intel-gpu` (Vulkan iGPU/Arc), `nvidia-gpu` (CUDA), and `auto` with strict backend isolation (never activates NVIDIA when an Intel-only engine is selected).
-  - **Parallel OpenRouter Second-Thought Reflection**: Concurrently with local generation and speech playback, a single-flight `SecondThoughtController` (enforcing at most 1 in-flight remote call and a minimum 30-second interval with newest-turn slot replacement) evaluates the turn, invokes deep research tools when needed, updates `<remote_context>`, and speaks concise follow-up corrections only when genuinely warranted.
-  - **Dual Bounded Context Summaries ($\le 64$ Tokens Each)**: Independently maintains and atomically persists `<remote_context>` and `<local_context>` in SQLite (`context_summaries`), tokenized via the bundled `llama-server /tokenize` endpoint and immediately purged on `memory.correct()` or `memory.forget()`.
-- 💾 **Hybrid Conversational & Semantic Memory**
-  - **SQLite** stores verbatim dialogue turns, segregated internal operational assessments (`internal_assessments` for `instant_thought` and `second_thought`), bounded context summaries (`context_summaries`), cognitive journal entries, curiosity state, and per-turn latency telemetry.
-  - **Local Qdrant + Multilingual-E5-Small (ONNX, 384-d)** provides semantic vector recall across `fact`, `preference`, `episode`, `correction`, `curiosity`, and `reflection` categories.
+  - **Non-Blocking `🧠` Stdout Blocks**: Renders committed background cognition events (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) above the live terminal status line without delaying first-audio latency.
+  - **Runtime View Cycling (`B`)**: Switch between `compact` (default), `full`, and `off` at runtime, or write structured redacted JSONL events via `--brain-log <path>`.
+- 💾 **Hybrid Conversational & Semantic Memory (SQLite + Qdrant)**
+  - **SQLite (`dialogue_history.db`)** stores verbatim dialogue turns, per-segment speech delivery, episodes, structured memories, bounded context snapshots, segregated internal assessments, and per-turn latency telemetry.
+  - **Local Qdrant (`qdrant_storage/`) + Multilingual-E5-Small (ONNX, 384-d)** provides semantic vector recall across `fact`, `preference`, `user_profile`, `decision`, `episode`, `correction`, `curiosity`, and `reflection` categories.
 - 💤 **Autonomous Sleep & Memory Consolidation Cycle**
-  - Automatically enters a biological-inspired **Sleep Mode** after configurable silence (`--sleep-after 2.0`, or manually via key `S` or headless `hal9000-inside sleep`) sharing the same `RemoteCallGate` 30-second cadence.
-  - Executes 4 cognitive phases:
-    1. **Episodic Replay**: Summarizes recent multi-turn dialogues into durable semantic memories.
-    2. **Memory Consolidation**: Deduplicates near-identical memories and resolves contradictions.
-    3. **Endogenous Curiosity**: Investigates open conversational threads via the four-adapter Knowledge Client.
-    4. **Predictive Rehearsal**: Pre-computes context briefs for anticipated user follow-ups.
-- 🌐 **Built-In Model Context Protocol (MCP) Server & Four-Adapter Knowledge Client**
-  - Exposes memory and structured research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
-  - Queries **Wikipedia**, **Wikidata**, **arXiv**, and **Stack Exchange** with SQLite caching and a deterministic research failure taxonomy (`no_matches`, `blocked_provider`, `quota_error`, `extraction_failed`, `synthesis_failed`).
+  - Automatically enters **Sleep Mode** after configurable silence in Vocal Mode (`--sleep-after 2.0`, or manually via `S` / GNOME panel / headless `hal9000-inside sleep`).
+  - Runs 4 cognitive phases: **Episodic Replay**, **Memory Consolidation**, **Endogenous Curiosity**, and **Predictive Rehearsal**.
+- 🌐 **Built-In MCP Server, External MCP Clients & Four-Adapter Knowledge Client**
+  - Built-in stdio MCP server (`hal9000-inside mcp`) exposing memory and research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
+  - Queries **Wikipedia**, **Wikidata**, **arXiv**, and **Stack Exchange** with SQLite caching and deterministic research failure tracking (`TaskLedger`).
+- 🖥️ **Desktop Integration (GTK4/Libadwaita GUI + GNOME Shell Top-Bar Extension)**
+  - Native GNOME top-bar indicator (`gnome-extension/hal9000@canonical.com`) with live 5-bar mic VU meter, health status dot, and quick controls (**Silent Chat**, **Enabled**, **Speaker**, **Microphone**, **Sleep**, **Health details**, **Settings**).
+  - Communicates over dual Unix domain sockets: main control socket (`hal9000.sock`) and telemetry-only panel socket (`hal9000-panel.sock`, which never transmits dialogue, chat text, or credentials).
 - 🔊 **Authentic HAL 9000 Voice (Piper ONNX TTS)**
-  - Bundled custom `hal.onnx` voice model (22,050 Hz) with sentence-by-sentence streaming synthesis (`speak_sentences`), markdown/reasoning-delimiter stripping, and hardware sample-rate adaptation.
+  - Bundled custom `hal.onnx` voice model (22,050 Hz) with direct PCM streaming synthesis and hardware sample-rate adaptation.
 
 ---
 
 ## 🏗️ System Architecture
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│                        HAL 9000 Inside (Interactive Loop)                    │
+│                        HAL 9000 Inside (Core Daemon)                         │
 ├───────────────────┬──────────────────────────────────┬───────────────────────┤
 │   Audio Input     │       Cognitive Core             │     Audio Output      │
 │                   │                                  │                       │
-│  ALSA / Arecord   │  ┌────────────────────────────┐  │   Streaming Sentence  │
-│  or WavFileSource │  │ Context Summaries (≤64 tok)│  │   Splitter            │
-│        │          │  │ <remote_context>           │  │          │            │
-│        ▼          │  │ <local_context>            │  │          ▼            │
-│  SimpleVAD (100Hz │  └─────────────┬──────────────┘  │   HalPiperTTS (ONNX)  │
-│  BiquadHighPass)  │                ▼                 │   models/hal9000/     │
-│        │          │  ┌────────────────────────────┐  │   hal.onnx (22.05kHz) │
-│        ▼          │  │ Supervised Local SmolLM3   │  │          │            │
-│  ParakeetAdapter  │  │ llama-server (Non-Reason)  │  │          ▼            │
-│  (Myna ONNX STT)  │  │ intel-cpu|intel-gpu|nvidia │  │   OrderedSpeechQueue  │
-│        │          │  └─────────────┬──────────────┘  │   + Half-Duplex Gate  │
+│  ALSA / Arecord   │  ┌────────────────────────────┐  │  StreamingToken       │
+│  or WavFileSource │  │ Context Snapshots (≤64 tok)│  │  Sanitizer + Early    │
+│        │          │  │ <remote_context>           │  │  Phrase Segmenter     │
+│        ▼          │  │ <local_context>            │  │          │            │
+│  SimpleVAD (100Hz │  └─────────────┬──────────────┘  │          ▼            │
+│  BiquadHighPass)  │                ▼                 │   HalPiperTTS (ONNX)  │
+│        │          │  ┌────────────────────────────┐  │   models/hal9000/     │
+│        ▼          │  │ Local OpenAI-Compatible    │  │   hal.onnx (22.05kHz) │
+│  ParakeetAdapter  │  │ LLM (default: gemma4-e4b   │  │          │            │
+│  (Myna ONNX STT)  │  │  @ localhost:8336/v1)      │  │          ▼            │
+│        │          │  └─────────────┬──────────────┘  │   Ordered Playback    │
 │        └──────────┼────────────────┼─────────────────┼──────────┘            │
 │                   │                ▼                 │                       │
-│                   │  ┌────────────────────────────┐  │                       │
-│                   │  │ Parallel Second Thought    │  │                       │
-│                   │  │ OpenRouter (30s Gate,      │  │                       │
-│                   │  │ Single-Flight + Research)  │  │                       │
-│                   │  └─────────────┬──────────────┘  │                       │
-│                   │                ▼                 │                       │
+│                   │  ┌────────────────────────────┐  │   IPC Unix Sockets    │
+│                   │  │ Parallel Second Thought    │  │   ├─ hal9000.sock     │
+│                   │  │ Remote OpenAI-Compatible   │  │   │  (GUI / Silent    │
+│                   │  │ LLM (Gemini / OpenRouter / │  │   │   Chat / CLI)     │
+│                   │  │  Custom, 30s Gate)         │  │   └─ hal9000-panel    │
+│                   │  └─────────────┬──────────────┘  │      .sock (GNOME     │
+│                   │                ▼                 │      telemetry-only)  │
 │                   │  ┌────────────────────────────┐  │                       │
 │                   │  │ MemoryStore (SQLite +      │  │                       │
 │                   │  │ Local Qdrant + E5 ONNX)    │  │                       │
@@ -108,7 +109,7 @@ Every spoken turn flows through a pipelined, concurrent architecture designed to
    - Classifies conversational purpose (`TurnContext`: `social_ack`, `sharing_info`, `correction`, `question`, `request_action`, `task_status_inquiry`). Direct grounded answers (machine clock, confirmed personal memory recall, task status inquiries) can bypass the LLM entirely.
 4. **KV-Cache-Friendly Prompt Construction (`build_conversation_messages`)**
    - Builds an OpenAI-compatible message list with the **static prefix first** (`/no_think` + persona instructions + `<persona_state>`), followed by dynamic `<remote_context>`, `<local_context>`, retrieved memories, the last 4 turns, and the current user utterance.
-   - Sends `"cache_prompt": true` to the local `llama-server` so the static prefix stays warm in the KV cache across turns (cutting local TTFT by ~3–4×, down to ~95 ms on `gemma4-e4b`).
+   - Sends `"cache_prompt": true` to local endpoints so `llama-server` keeps the static prefix warm in the KV cache across turns (cutting local TTFT by ~3–4×).
 5. **Streaming LLM → Early Phrase Segmentation → Direct Piper TTS → Ordered Playback**
    - Tokens stream incrementally over SSE (`stream=True`) through `StreamingTokenSanitizer` (stripping any `<think>`, `<reasoning>`, `/no_think`, or `[System State]` artifacts) into `SentenceClauseStreamSegmenter`.
    - For the **first segment only**, the segmenter flushes early at punctuation (`≥ 4` words) or a natural prosodic phrase boundary (`4–7` words, never ending on a weak determiner), handing a short opening phrase to `HalPiperTTS.synthesize_raw_pcm()` (which reads `chunk.audio_int16_bytes` directly from `PiperVoice.synthesize()` with zero WAV encode/decode overhead).
@@ -180,7 +181,7 @@ During idle **Sleep Mode**, the `SleepManager` periodically replays recent `epis
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.7.0_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.8.5_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record
@@ -205,73 +206,82 @@ uv venv .venv
 uv pip install --python .venv/bin/python -e .
 ```
 
+#### 3. GNOME Shell Top-Bar Extension (Optional, Ubuntu Desktop)
+```bash
+./scripts/install-gnome-extension.sh install
+# To update after pulling changes:
+./scripts/install-gnome-extension.sh update
+```
+*(On Wayland, log out and back in once for GNOME Shell to load/reload updated extension JS.)*
+
 ---
 
 ## 🔑 Configuration
 
-### 1. OpenRouter API Key (`~/.openrouter.config`)
-For parallel remote second-thought reflection (`hal9000-inside run`), import your OpenRouter API key:
-```bash
-hal9000-inside import-key /path/to/your/openrouter.config
-```
-Or create `~/.openrouter.config` directly:
+### 1. Remote & Local LLM Endpoints (`~/.hal9000-inside/config.toml`)
+
+On first launch, HAL 9000 Inside generates `~/.hal9000-inside/config.toml` organized into five layers:
+- `[cli]`: `auto_mode`, `brain_view` (`"compact"`, `"full"`, `"off"`), `brain_log`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `capture_device`, `playback_device`, `input_wav`, `output_wav`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]` (`endpoint`, `model`, `engine`, `system_prompt`).
+- `[environment]`: `data_dir` (`~/.local/share/hal9000-inside`), `myna_socket_path`, `cuda_visible_devices`, `ze_affinity_mask`.
+- `[files]`: `openrouter_config_path`, `system_prompt_path`, `tts_model_path`, `e5_model_dir`, `parakeet_model_dir`.
+- `[engine]`:
+  - `[engine.llm]`: `remote_model` (default `"gemini-4-neon"`), `remote_fallback_model` (default `"gemini-2.5-flash"`), `local_base_url` (default `"http://localhost:8336/v1"`), `local_model` (default `"gemma4-e4b"`), timeouts, and cooldown settings.
+  - `[engine.audio]`, `[engine.sleep]`, `[engine.memory]`, `[engine.wikipedia]`, `[engine.knowledge]`.
+- `[desktop]`: `top_bar_enabled`, `autostart`, `startup_mode`, visibility flags, and VU meter settings.
+
+Any OpenAI-compatible model and endpoint can be used for local or remote inference by changing `local_base_url` / `local_model` / `remote_model` in `config.toml` or passing `--endpoint` and `--model` on the CLI.
+
+### 2. Remote API Credentials (Optional)
+
+For remote inference and parallel second-thought reflection (`hal9000-inside run`), provide credentials via environment variables (`GEMINI_API_KEY` + `GEMINI_BASE_URL`, `OPENROUTER_API_KEY`, or `OPENAI_API_KEY`), or store them in `~/.openrouter.config`:
 ```ini
 OPENROUTER_API_KEY=sk-or-v1-your-key-here
 MODEL=google/gemini-2.5-flash-lite
 ```
-
-*(Note: You can also run 100% offline without any API key using `hal9000-inside runlocal`.)*
-
-### 2. Master Configuration (`~/.hal9000-inside/config.toml`)
-On first launch, HAL 9000 Inside automatically generates `~/.hal9000-inside/config.toml` organized into four layers:
-- `[cli]`: `auto_mode`, `local_engine` (`"auto"`, `"intel-cpu"`, `"intel-gpu"`, `"nvidia-gpu"`), `barge_in` (`"auto"`, `"on"`, `"off"`), `brain_view` (`"compact"`, `"full"`, `"off"`), `brain_log`, `capture_device`, `playback_device`, `sleep_after_minutes`, `remote_deadline_seconds`, `enable_nvidia`, `enable_intel`, `[cli.sleep]`, and `[cli.runlocal]`.
-- `[environment]`: `data_dir` (`~/.local/share/hal9000-inside`), `myna_socket_path`, `cuda_visible_devices`, `ze_affinity_mask`.
-- `[files]`: `openrouter_config_path`, `system_prompt_path`, `tts_model_path`, `e5_model_dir`, `parakeet_model_dir`.
-- `[engine]`: `[engine.llm]`, `[engine.audio]`, `[engine.sleep]`, `[engine.memory]`, `[engine.wikipedia]`, and `[engine.knowledge]`.
+You can also import an OpenRouter key from stdin:
+```bash
+echo "sk-or-v1-your-key-here" | hal9000-inside import-key
+```
+*(You can run 100% offline with zero external API keys using `hal9000-inside runlocal`.)*
 
 ---
 
 ## 🚀 Usage & CLI Reference
 
 ### 1. Run System Diagnostics (`doctor`)
-Verify audio capture/playback devices, bundled `SmolLM3-3B` GGUF integrity, `llama-server` backend availability (`intel-cpu`, `intel-gpu`, `nvidia-gpu`), ONNX Runtime providers, Piper TTS voice files, and OpenRouter credentials:
+Verify audio capture/playback devices, local and remote LLM health, ONNX Runtime providers, Piper TTS voice checksums, and memory stores:
 ```bash
 hal9000-inside doctor
+hal9000-inside doctor --json
 ```
 
-### 2. Start Interactive Voice Assistant (`run`)
-Starts the full HAL 9000 architecture: immediate local `SmolLM3-3B` voice responses paired with parallel asynchronous OpenRouter second-thought reflection and background research:
+### 2. Start Interactive Assistant (`run`)
+Starts the full HAL 9000 architecture (local streaming model + parallel asynchronous remote second-thought reflection and background research):
 ```bash
-# Auto conversation mode with automatic local backend selection
+# Default configuration
 hal9000-inside run
 
-# Select a specific local SmolLM3 hardware engine
-hal9000-inside run --local-engine intel-gpu
-hal9000-inside run --local-engine intel-cpu
-hal9000-inside run --local-engine nvidia-gpu
+# Override endpoint or model with any OpenAI-compatible server
+hal9000-inside run --endpoint http://localhost:8336/v1 --model gemma4-e4b
 
-# Run with explicit barge-in mode (auto, on, off)
-hal9000-inside run --barge-in auto
+# Launch directly in a specific startup mode (active, sleeping, disabled, silent_chat)
+hal9000-inside run --startup-mode silent_chat
 
-# Control background cognition stdout rendering (compact, full, off) and JSONL logging
+# Control background cognition stdout rendering and JSONL audit log
 hal9000-inside run --brain-view compact --brain-log ~/.local/share/hal9000-inside/brain.jsonl
-
-# Calibrate acoustic echo delay/attenuation and validate physical barge-in
-hal9000-inside calibrate-echo
-hal9000-inside validate-barge-in
 
 # Custom ALSA capture device
 hal9000-inside run --device hw:CARD=Talk,DEV=0
 ```
 
-### 3. Start Local-Only Voice Assistant (`runlocal`)
-Runs exclusively on the local `SmolLM3-3B` model with zero external network calls:
+### 3. Start Local-Only Assistant (`runlocal`)
+Runs exclusively on your configured local OpenAI-compatible endpoint with zero external network calls:
 ```bash
-# Default supervised local SmolLM3-3B on http://127.0.0.1:8089/v1
+# Default local endpoint (http://localhost:8336/v1, model: gemma4-e4b)
 hal9000-inside runlocal
 
-# Specify local engine, custom Markdown system prompt, or brain view mode
-hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/system_prompt.md --brain-view full
+# Point to any local OpenAI-compatible server and custom prompt
+hal9000-inside runlocal --endpoint http://localhost:11434/v1 --model llama3.2 --system-prompt models/hal9000/system_prompt.md
 ```
 
 #### Interactive Keyboard Controls (`run` & `runlocal`)
@@ -280,48 +290,14 @@ hal9000-inside runlocal --local-engine intel-gpu --system-prompt models/hal9000/
 | **`F9`** | Toggle HAL 9000 Enabled / Disabled |
 | **`M`** | Toggle Microphone Mute / Unmute |
 | **`B`** | Cycle Brain Activity View mode (`compact → full → off`, ignored during text entry) |
-| **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode |
-| **`ESC` / `C`** | Immediately interrupt and cancel HAL's current speech output |
+| **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode (Vocal Mode only) |
+| **`C`** | Immediately interrupt and cancel HAL's current speech output |
 | **`Q`** | Gracefully shut down HAL 9000 Inside |
 
 #### Brain Activity View (`--brain-view` & `--brain-log`)
 HAL 9000 renders committed background cognition above the live terminal status line using `🧠` blocks without exposing raw chain-of-thought (`<think>`, `<reasoning>`), internal prompts, or unredacted credentials (`[REDACTED]`):
-- **Events**:
-  - `🧠 SECOND THOUGHT`: concise operational decision summary, uncertainty (`0.00–1.00`), and intended next action.
-  - `🧠 DEEP SEARCH`: search objective, phase (`start`, `progress` rate-limited & coalesced to at most once every `10s` per task, or terminal `completed` / `partial` / `failed` / `cancelled`), and sources checked.
-  - `🧠 FINDINGS`: verified results summary, deduplicated evidence URLs, unresolved points, and execution/delivery status.
-  - `🧠 CONTEXT`: printed only when `local_context` or `remote_context` content changes, preserving the exact stored $\le 64$-token snapshot.
-  - `🧠 REFLECTION`: self-model tunable parameter changes (`before`, `proposed`, `after`, `applied`, and `reason`) and memory consolidation counts (`inspected`, `merged`, `contradictions_lowered`, `stale_deactivated`, `summaries_written`)—never raw memory content.
-  - `🧠 SLEEP`: cycle `enter`/`leave`, `scheduled` vs `completed` jobs, and budget consumed with explicit units (`s`, `tokens`, `fetches`).
-- **Backpressure & Environment**: Uses bounded non-blocking queues and a single terminal output owner (`TerminalUI`). Under slow or blocked output, superseded `CONTEXT` and intermediate `DEEP SEARCH` progress updates coalesce first; if capacity is exhausted, display events drop without delaying audio/STT/TTS and report `[RENDERER DIAGNOSTIC] Dropped N display event(s) due to output backpressure.` on recovery. Redirected `stdout` and `NO_COLOR=1` emit clean plain-text blocks without ANSI escapes or cursor movement.
-
-**Representative `compact` output:**
-```text
-[14:22:05] 🧠 SECOND THOUGHT [turn=turn_04, task=task_8a1f2c90, rec=assess_12]
-  decision: Verify AE-35 telemetry anomaly | uncertainty: 0.18 | next: research_followup
-  summary: Local reply acknowledged user request; verifying telemetry records.
-[14:22:05] 🧠 DEEP SEARCH [turn=turn_04, task=task_8a1f2c90, rec=task_8a1f2c90:start:0]
-  objective: Check AE-35 fault prediction logs
-  status: start — started search (2 tool(s) planned) (sources: knowledge_search, web_fetch_wikipedia_page)
-[14:22:08] 🧠 FINDINGS [turn=turn_04, task=task_8a1f2c90, rec=task_8a1f2c90:findings]
-  status: completed (delivery=ready_to_deliver)
-  results: Telemetry indicates zero fault drift across primary array.
-  evidence: https://en.wikipedia.org/wiki/2001:_A_Space_Odyssey
-  unresolved: none
-```
-
-**Representative `full` output:**
-```text
-[14:25:10] 🧠 REFLECTION [rec=refl-ep_9b4c]
-  tunables:
-    - silence_timeout_seconds: before=2.0, proposed=2.4, after=2.4 [APPLIED] (reason: Reduce premature cutoffs)
-  consolidation: inspected=18, merged=2, contradictions_lowered=1, stale_deactivated=0, summaries_written=1
-  details: episode=ep_9b4c
-[14:25:11] 🧠 SLEEP [rec=ep_9b4c:leave]
-  phase: leave | jobs: scheduled=[episodic_replay, memory_consolidation, curiosity, predictive_rehearsal], completed=[episodic_replay, memory_consolidation, curiosity, predictive_rehearsal]
-  budget: duration=12.40s/300.00s, tokens=410/8000 tokens, fetches=1/4 fetches
-  details: skipped=none
-```
+- **Events**: `SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, and `SLEEP`.
+- **Backpressure & Environment**: Uses bounded non-blocking queues and a single terminal output owner (`TerminalUI`). Redirected `stdout` and `NO_COLOR=1` emit clean plain-text blocks without ANSI escapes.
 
 ### 4. Headless Cognitive Sleep Cycle (`sleep`)
 Run offline memory consolidation, episodic replay, and curiosity research without opening audio devices:
@@ -334,34 +310,28 @@ hal9000-inside sleep --for 10 --brain-view full
 # Inspect all stored semantic memories
 hal9000-inside memory inspect
 
-# Semantic vector search across memories
-hal9000-inside memory search --query "diving preferences"
-
-# Manually store, correct, or forget a memory
+# Manually store, correct, forget, or clear memories
 hal9000-inside memory remember --text "User is based in Paris" --category fact
 hal9000-inside memory correct --id <MEMORY_UUID> --text "User is based in Lyon"
 hal9000-inside memory forget --id <MEMORY_UUID>
+hal9000-inside memory clear
 ```
 
-### 6. Desktop Control Interface & Wayland Shortcut Integration (`gui`)
-
-HAL 9000 Inside includes a companion GTK4 / Libadwaita desktop control window featuring the iconic *2001: A Space Odyssey* instrument panel aesthetic and a central procedurally-rendered HAL eye responding in real time to speech amplitude envelopes.
+### 6. Desktop GUI & Silent Chat (`gui` & `chat`)
 
 ```bash
-# Launch GUI window (or bring existing window forward if already open)
+# Open or raise the Silent Chat window (enters Silent Chat mode)
+hal9000-inside chat
+hal9000-inside gui --silent-chat
+
+# Explicitly exit Silent Chat mode and restore prior audio settings
+hal9000-inside chat --exit
+
+# Open or toggle the tabbed HAL 9000 desktop window (Dialogue, Mind, Dreams, Settings)
 hal9000-inside gui
-
-# Toggle GUI window visibility (show if hidden, hide if focused)
 hal9000-inside gui --toggle
+hal9000-inside gui --open-settings
 ```
-
-#### Ubuntu 26.04 Wayland Shortcut Setup
-To bind global window toggling to a desktop shortcut:
-1. Open **GNOME Settings** $\rightarrow$ **Keyboard** $\rightarrow$ **Keyboard Shortcuts** $\rightarrow$ **Custom Shortcuts**.
-2. Click **+** (Add Shortcut).
-3. Set **Name**: `HAL 9000 Toggle`.
-4. Set **Command**: `hal9000-inside gui --toggle`.
-5. Set **Shortcut**: e.g. `<Super>h` or `<Super>F9`.
 
 *Note: Pressing <kbd>F9</kbd> in the desktop window, Silent Chat window, or terminal toggles HAL 9000 enabled/disabled.*
 
@@ -375,7 +345,7 @@ hal9000-inside mcp
 
 ## 🧪 Testing
 
-Run the full deterministic regression suite with `pytest`:
+Run the test suite with `pytest`:
 ```bash
 .venv/bin/pytest -q
 ```
@@ -387,26 +357,35 @@ Run the full deterministic regression suite with `pytest`:
 ```text
 hal9000-inside/
 ├── hal9000_inside/
-│   ├── assistant.py              # Main voice loop, turn orchestration & grounding
-│   ├── config.py                 # 4-layer ~/.hal9000-inside/config.toml loader
+│   ├── assistant.py              # Main voice/chat loop, turn orchestration & grounding
+│   ├── config.py                 # 5-layer ~/.hal9000-inside/config.toml loader
+│   ├── silent_chat.py            # Authoritative Silent Chat vs Vocal Mode controller
+│   ├── indicator_state.py        # Deterministic state machine for GNOME top-bar indicator
+│   ├── desktop_integration.py    # XDG autostart & GNOME desktop integration helpers
+│   ├── health.py                 # Subsystem doctor & health summary checks
+│   ├── hardware.py               # NVIDIA / Intel GPU acceleration detection
 │   ├── speech_norm.py            # Speech normalization, delimiter stripping & guards
 │   ├── task_ledger.py            # Research task truthfulness & failure taxonomy
-│   ├── audio/                    # ALSA capture/playback, BiquadHighPass, SimpleVAD, half-duplex
-│   ├── cli/                      # CLI subcommands (run, runlocal, sleep, memory, mcp, doctor)
-│   ├── cognition/                # ContextSummaryManager, SecondThoughtController, SleepManager
-│   ├── knowledge/                # 4-adapter KnowledgeClient (Wikipedia, Wikidata, arXiv, StackExchange)
-│   ├── llm/                      # Supervised LocalLlamaServer, LLMClient, prompts, TurnContext
-│   ├── mcp/                      # Built-in MCP server & client bridge
+│   ├── audio/                    # ALSA capture/playback, BiquadHighPass, SimpleVAD, meters
+│   ├── cli/                      # CLI subcommands (run, runlocal, sleep, memory, gui, chat, mcp, doctor)
+│   ├── cognition/                # ContextSummaryManager, SecondThoughtController, SleepManager, Persona
+│   ├── gui/                      # GTK4/Libadwaita tabbed window & Silent Chat window
+│   ├── ipc/                      # Dual Unix-socket IPC server/client (main + telemetry-only panel)
+│   ├── llm/                      # Model-agnostic OpenAI-compatible LLMClient, LLMRouter, prompts, TurnContext
+│   ├── mcp/                      # Built-in MCP server & external MCP client manager
 │   ├── memory/                   # SQLite + Local Qdrant + Multilingual-E5 store
 │   ├── stt/                      # Bundled Myna Parakeet TDT 0.6B ONNX speech recognition
-│   ├── tts/                      # HalPiperTTS streaming voice synthesis & OrderedSpeechQueue
-│   └── ui/                       # Terminal UI with HAL 9000 status & mood indicators
+│   ├── tts/                      # HalPiperTTS direct PCM streaming & StreamingSpeechPipeline
+│   ├── ui/                       # Terminal UI with HAL 9000 status & brain activity view
+│   └── wikipedia/                # MediaWiki + 4-adapter Knowledge Client (Wikipedia, Wikidata, arXiv, StackExchange)
+├── gnome-extension/
+│   └── hal9000@canonical.com/    # Native GNOME Shell top-bar indicator & quick-control menu
+├── scripts/
+│   └── install-gnome-extension.sh# Host installer/updater for the GNOME Shell extension
 ├── models/
-│   ├── hal9000/                  # Bundled HAL 9000 Piper ONNX voice & system_prompt.md
-│   └── smollm3-3b/               # Bundled SmolLM3-3B-Q4_K_M.gguf model weights
-├── snap_root/runtimes/           # Bundled llama-server binaries (cpu, vulkan, cuda)
+│   └── hal9000/                  # Bundled HAL 9000 Piper ONNX voice & system_prompt.md
 ├── docs/                         # ADRs, decisions log, and stage verification reports
-├── tests/                        # Unit, integration, and multi-turn regression suites
+├── tests/                        # Unit, integration, and 100+ end-to-end edge-case tests
 ├── pyproject.toml                # Python package metadata & dependencies
 └── snapcraft.yaml                # Strict-confinement core24 Snap packaging definition
 ```
