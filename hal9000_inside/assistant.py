@@ -1950,8 +1950,19 @@ class Hal9000Assistant:
                     used_route = "local"
                     used_model = getattr(candidate, "model", DEFAULT_LOCAL_MODEL)
             else:
+                # Only bypass router.generate() for direct remote streaming when there are no
+                # MCP tools to execute and no local fallback client needing router failover.
                 candidate = getattr(self.router, "remote_client", None)
-                if isinstance(candidate, LLMClient) and candidate.is_configured and not getattr(candidate, "is_local", False) and not getattr(self.router, "is_remote_unreachable", False):
+                has_local_fallback = getattr(self.router, "local_client", None) is not None
+                if (
+                    not tools
+                    and not has_local_fallback
+                    and not self._injected_llm
+                    and isinstance(candidate, LLMClient)
+                    and candidate.is_configured
+                    and not getattr(candidate, "is_local", False)
+                    and not getattr(self.router, "is_remote_unreachable", False)
+                ):
                     stream_target = candidate
                     used_route = "remote"
                     used_model = getattr(candidate, "model", getattr(self.router, "model", DEFAULT_MODEL))
@@ -2779,9 +2790,11 @@ class Hal9000Assistant:
             return done_text.strip()
         return " ".join(finals).strip()
 
-    async def enter_sleep(self):
+    async def enter_sleep(self, *, force: bool = False):
         """Enter sleep mode: mute mic, cancel TTS, stop VAD processing, launch sleep background task."""
         if self.is_sleeping or self.silent_chat.active:
+            return
+        if not force and (self._turn_active or self.audio_ctrl.is_playing):
             return
         if self._turn_active or self.audio_ctrl.is_playing:
             self.abort_active_speech("sleep_requested")
@@ -3275,7 +3288,7 @@ class Hal9000Assistant:
                 self.playback.stop()
                 self.audio_ctrl.notify_playback_stopped()
                 # Run immediately on loop if loop is active
-                asyncio.create_task(self.enter_sleep())
+                asyncio.create_task(self.enter_sleep(force=True))
             return {"status": "entering_sleep"}
 
         elif m_type == MessageType.CMD_WAKE_UP:

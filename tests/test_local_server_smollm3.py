@@ -7,6 +7,8 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+pytestmark = pytest.mark.requires_models
+
 from hal9000_inside.llm.local_server import (
     EXPECTED_SMOLLM3_SHA256,
     EXPECTED_SMOLLM3_SIZE,

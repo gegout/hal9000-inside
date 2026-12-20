@@ -466,7 +466,7 @@ class SleepManager:
                         pass
 
                 # If no work was done in this iteration, pause briefly before next cycle (responsive to wake or budget)
-                sleep_duration = 0.1 if cycle_work_done else 1.0
+                sleep_duration = 0.05 if cycle_work_done else 0.1
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=sleep_duration)
                 except asyncio.TimeoutError:
@@ -948,7 +948,7 @@ class SleepManager:
             provenance = "web" if source == "web" else source
             if provenance == "web":
                 citation_str = f" [Sources: {', '.join(source_urls[:2])}]" if source_urls else ""
-                text_to_save = f"HAL insight on '{question}' ({today_str}){citation_str}: {concise}"
+                text_to_save = f"HAL insight on '{question}' (retrieved {today_str}){citation_str}: {concise}"
                 conf = 0.85
             else:
                 text_to_save = f"HAL insight on '{question}': {concise}"
@@ -1050,40 +1050,25 @@ class SleepManager:
             }
             return False
 
-        # 1. Exact & near-duplicate merging (Jaccard >= 0.85 within same category)
+        # 1. Exact & near-duplicate merging (preserving distinct numbers, versions, dates, and provenance)
         import re as _re
         seen_texts: Dict[str, str] = {}
-        seen_tokens_by_cat: Dict[str, List[set]] = {}
+        seen_tokens_by_cat: Dict[str, List[tuple[set, tuple[str, ...], str]]] = {}
         stale_deactivated = 0
-        now_dt = datetime.datetime.now(datetime.timezone.utc)
-        protected_cats = {"user_profile", "preference", "user_context", "knowledge"}
         junk_cats = {"greeting", "status", "status update", "system_status"}
 
         for m in all_mems:
             clean = " ".join((m.get("text") or "").strip().lower().split())
             mid = m["id"]
             cat = (m.get("category") or "fact").strip().lower()
-            acc = int(m.get("access_count") or 0)
-            sal = float(m.get("salience") if m.get("salience") is not None else 0.5)
+            prov = (m.get("provenance") or "user").strip().lower()
 
-            # Prune trivial greeting/status junk
-            if cat in junk_cats or (cat not in protected_cats and len(clean) < 18):
+            # Prune only explicit junk categories or empty records — never delete short facts/decisions
+            if not clean or cat in junk_cats:
                 try:
                     self.memory.forget(mid)
                     stale_deactivated += 1
                     continue
-                except Exception:
-                    pass
-
-            # Prune never-accessed low-salience memories older than 14 days
-            if cat not in protected_cats and acc == 0 and sal < 0.5:
-                created_raw = m.get("created_at") or ""
-                try:
-                    created_dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                    if (now_dt - created_dt).days >= 14:
-                        self.memory.forget(mid)
-                        stale_deactivated += 1
-                        continue
                 except Exception:
                     pass
 
@@ -1097,12 +1082,16 @@ class SleepManager:
             else:
                 seen_texts[clean] = mid
 
-            # Near-duplicate token-set check within same category
+            # Near-duplicate token-set check within same category & provenance,
+            # strictly preserving distinct numbers, version strings, and dates.
             toks = set(_re.findall(r"[a-z0-9]{3,}", clean))
+            nums = tuple(_re.findall(r"\d+(?:[.\-/]\d+)*", clean))
             if len(toks) >= 6:
                 cat_sets = seen_tokens_by_cat.setdefault(cat, [])
                 is_near_dup = False
-                for prev_toks in cat_sets:
+                for prev_toks, prev_nums, prev_prov in cat_sets:
+                    if prev_nums != nums or prev_prov != prov:
+                        continue
                     union = len(toks | prev_toks)
                     if union > 0 and (len(toks & prev_toks) / union) >= 0.85:
                         is_near_dup = True
@@ -1114,7 +1103,7 @@ class SleepManager:
                         continue
                     except Exception:
                         pass
-                cat_sets.append(toks)
+                cat_sets.append((toks, nums, prov))
 
         self.last_consolidation_counts = {
             "memories_inspected": inspected_count,

@@ -16,7 +16,7 @@ def _has_gtk4() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _has_gtk4(), reason="PyGObject/GTK4 not available in this Python environment")
+@pytest.mark.requires_gtk
 def test_gtk_views_instantiation():
     from gi.repository import Adw
     Adw.init()

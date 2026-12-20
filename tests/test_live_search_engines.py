@@ -10,6 +10,9 @@ import asyncio
 import os
 import sys
 import unittest
+import pytest
+
+pytestmark = pytest.mark.requires_network
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client

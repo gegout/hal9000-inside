@@ -4,12 +4,15 @@ from hal9000_inside.llm import LLMClient, load_openrouter_api_key
 
 class TestLLM(unittest.TestCase):
     def test_key_loader_and_redaction(self):
-        key = load_openrouter_api_key()
-        self.assertIsNotNone(key)
-        self.assertTrue(key.startswith("sk-or-"))
-        # Verify secret does not appear in str/repr if logged
-        client = LLMClient(api_key=key)
-        self.assertTrue(client.is_configured)
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as td:
+            cfg_file = pathlib.Path(td) / "openrouter.config"
+            cfg_file.write_text("OPENROUTER_API_KEY=sk-or-v1-fake-isolated-key-12345\n", encoding="utf-8")
+            key = load_openrouter_api_key(custom_path=str(cfg_file))
+            self.assertEqual(key, "sk-or-v1-fake-isolated-key-12345")
+            client = LLMClient(api_key=key)
+            self.assertTrue(client.is_configured)
+            self.assertNotIn("sk-or-v1-fake-isolated-key-12345", repr(client))
 
     def test_live_completion_and_retries(self):
         from tests.fakes import FakeOpenAIServer

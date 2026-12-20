@@ -296,6 +296,7 @@ def test_historical_fault_apologies_filtered_from_recent_turns():
     asyncio.run(_run())
 
 
+@pytest.mark.requires_models
 def test_local_engine_discovery_selects_bundled_smollm3_runtime():
     """Verify bundled SmolLM3 engine discovery finds a valid llama-server runtime and model."""
     from hal9000_inside.llm.local_server import discover_engine, resolve_model_path, verify_model_file

@@ -3,6 +3,9 @@ import asyncio
 import io
 import wave
 import numpy as np
+import pytest
+
+pytestmark = pytest.mark.requires_models
 
 from myna.core import AudioFormat, PcmChunk, SessionConfig, TranscriptionDone
 from myna.testbed.parakeet import ParakeetAdapter

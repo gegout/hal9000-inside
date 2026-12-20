@@ -274,6 +274,17 @@ This document records implementation decisions resolved autonomously during the 
   - **KV-Cache Reuse**: `build_conversation_messages(..., kv_cache_friendly=True)` places static instructions + persona state first, and `LLMClient` passes `"cache_prompt": true` for local endpoints.
   - **Early Phrase Segmentation & Direct Piper PCM**: `SentenceClauseStreamSegmenter` flushes the opening phrase early (`first_clause_min_words=4`, natural prosodic breaks at 4–7 words), `HalPiperTTS` reads `chunk.audio_int16_bytes` directly from `PiperVoice.synthesize()` (no WAV wrapper), pre-generation memory search and recent turns run concurrently via `asyncio.gather`, and excess trailing VAD silence is trimmed before STT.
 
+---
+
+## Decision 22: Run A — Test Isolation, CI Matrix Alignment, and Pre-Existing Failure Root Causes (v0.9.0)
+- **Test Isolation (`tests/conftest.py` & `scripts/check.sh`)**: Isolate `HOME`, `XDG_*`, `SNAP_USER_*` and clear inherited provider secrets before test collection so no test touches host configuration, credentials, or dialogue history; register `requires_models`, `requires_network`, `requires_secrets`, `requires_gtk`, and `requires_snap` markers and fail CI on empty pytest collection.
+- **CI Alignment (`.github/workflows/ci.yml`)**: Upgrade CI from Python `3.10` (incompatible with `requires-python = ">=3.11"`) to a `3.11` / `3.12` matrix running `./scripts/check.sh`.
+- **Pre-Existing 16 Failures Fixed at Root Cause**:
+  1. `assistant.py` remote streaming bypass skipped `router.generate()` when `tools` or `local_client` fallback was present (fixing 11 failures across `test_assistant_e2e.py`, `test_remote_fallback.py`, and `test_dialogue_regression.py`).
+  2. `assistant.py::enter_sleep()` lacked a guard against interrupting an active turn unless explicitly forced (`force=True`), fixing `test_regression_multi_tool_completion_and_no_premature_sleep`.
+  3. `sleep.py` idle wait (`1.0s` → `0.1s`), curiosity citation format (`(retrieved YYYY-MM-DD)`), and `_consolidate_memories()` short-decision deletion / version-blind Jaccard merging fixed all 4 sleep/curiosity failures.
+
+
     - Procedural Cairo rendering: dark machined bezel, inner radial gradient ruby lens, and dynamic central highlight whose radius and glow intensity modulate smoothly with RMS speech amplitude.
     - Fallback on disconnect: central lens switches to subdued offline state; shows disconnected badge with explicit "Start HAL" button.
   - **First-Audio Latency Regression Budget**:

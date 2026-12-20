@@ -14,6 +14,8 @@ import time
 from typing import List, Optional
 import pytest
 
+pytestmark = [pytest.mark.requires_models, pytest.mark.requires_secrets]
+
 from hal9000_inside.assistant import Hal9000Assistant
 from hal9000_inside.config import load_config
 from hal9000_inside.llm.client import LLMClient, load_openrouter_api_key

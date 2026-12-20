@@ -10,6 +10,7 @@ Verifies:
 import os
 import unittest
 from unittest import mock
+import pytest
 import yaml
 
 from hal9000_inside.mcp.client_manager import MCPClientManager
@@ -38,6 +39,7 @@ class TestSnapConfinementSmoke(unittest.TestCase):
         self.assertIn("free-search-mcp==0.13.1", pkgs)
         self.assertIn("selectolax<1.0.0", pkgs)
 
+    @pytest.mark.requires_snap
     def test_snap_root_meta_integrity(self):
         """snap_root/meta/snap.yaml matches strict confinement and network plugs."""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
