@@ -41,18 +41,26 @@ class TestSnapConfinementSmoke(unittest.TestCase):
 
     @pytest.mark.requires_snap
     def test_snap_root_meta_integrity(self):
-        """snap_root/meta/snap.yaml matches strict confinement and network plugs."""
+        """Installed snap meta/snap.yaml (or local snap_root/meta/snap.yaml) matches strict confinement and plugs."""
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        meta_path = os.path.join(repo_root, "snap_root", "meta", "snap.yaml")
-        self.assertTrue(os.path.exists(meta_path), "snap_root/meta/snap.yaml must exist")
+        installed_meta = "/snap/hal9000-inside/current/meta/snap.yaml"
+        local_meta = os.path.join(repo_root, "snap_root", "meta", "snap.yaml")
+        meta_path = installed_meta if os.path.exists(installed_meta) else local_meta
+        self.assertTrue(
+            os.path.exists(meta_path),
+            f"Neither {installed_meta} nor {local_meta} exists",
+        )
 
         with open(meta_path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
 
         self.assertEqual(data.get("confinement"), "strict")
+        self.assertEqual(data.get("base"), "core24")
         app = data.get("apps", {}).get("hal9000-inside", {})
         plugs = app.get("plugs", [])
         self.assertIn("network", plugs)
+        self.assertIn("audio-playback", plugs)
+        self.assertIn("audio-record", plugs)
 
     def test_cache_dir_resolution_under_snap(self):
         """Under snap environment, search-mcp cache resolves inside SNAP_USER_DATA."""

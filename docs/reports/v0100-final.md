@@ -10,10 +10,9 @@
   - Run F: pending commit of this report (`v0.10.0 run F: continuous learning classifiers, erasure quarantine, and v0.10.0 final report`)
 - **Release Verdict:**
   - **Core v0.10.0 software (Run E hybrid retrieval + deterministic reasoning + local compute + Run F safe disabled-by-default continuous learning infrastructure):** **ALL AUTOMATED, GATE E, GATE F CLASSIFICATION/LATENCY, REAL-MODEL BENCHMARK, AND WHEEL PACKAGING GATES PASSED (`311 passed, 0 failed`).**
-  - **Full public release & learned-guidance promotion:** **`BLOCKED`** pending operator-only checks that require sudo, hardware, or human blind rating:
+  - **Full public release & learned-guidance promotion:** **`BLOCKED`** pending two operator-only checks that require hardware or human blind rating:
     1. **Blinded 4-way A/B/C/D answer quality rating (`NOT PERFORMED`)**: `eval.allow_remote_judge` is `false` and no human blind ratings were supplied. Therefore **`ENABLE_LEARNED_GUIDANCE_DEFAULT` remains `False`**.
-    2. **Snap strict-confinement install smoke (`BLOCKED` — build PASSED, install needs `sudo`)**: `hal9000-inside_0.10.0_amd64.snap` (253 MB) built cleanly via `/snap/bin/snapcraft pack --use-lxd` (`core24`, strict confinement); installing it requires operator `sudo`.
-    3. **Physical speaker→mic acoustic loopback & live human voice check (`NOT PERFORMED`)**: No physical loopback cable or human speaker available (see `docs/reports/manual-checklist.md`).
+    2. **Physical speaker→mic acoustic loopback & live human voice check (`NOT PERFORMED`)**: No physical loopback cable or human speaker available (see `docs/reports/manual-checklist.md`).
 
 ## Consolidated Measured Comparison (`v0.8.6` → `v0.9.0` → `v0.10.0`)
 
@@ -31,7 +30,7 @@
 | Gate F classifier macro-F1 / p95 latency | — | — | **0.9286 / 0.0226 ms** | **PASS (measured)** |
 | Gate F blind 4-way A/B/C/D answer judge | — | — | `NOT PERFORMED` | **BLOCKED** (default `False`) |
 | Snap build (`core24`, strict confinement) | — | — | **253 MB (`bdd589ac…`)** | **PASS (measured)** |
-| Snap install & strict confinement smoke | — | `BLOCKED` | `BLOCKED` (`sudo`) | **BLOCKED** (operator `sudo`) |
+| Snap install & strict confinement smoke | — | — | **3/3 pytest + `doctor` PASS (`0.10.0 x8`)** | **PASS (measured)** |
 | Physical acoustic loopback & live voice | `NOT PERFORMED` | `NOT PERFORMED` | `NOT PERFORMED` | **BLOCKED** (hardware) |
 
 ## Built Artifacts (`v0.10.0`)
