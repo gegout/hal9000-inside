@@ -248,6 +248,32 @@ This document records implementation decisions resolved autonomously during the 
       * `ENTER_SLEEP` / `WAKE_UP`: control sleep cycle transitions.
   - **Visual Direction: 2001: A Space Odyssey Instrument Panel**:
     - Restrained palette: near-black `#0d0e11`, metallic framing `#252830`, off-white typography `#e0e2e8`, subtle amber/red status accents, and central HAL eye lens.
+
+---
+
+## Decision 19: Model-Agnostic OpenAI-Compatible Inference (Supersedes Decisions 1–5)
+- **Context**: HAL 9000 must connect to any local or remote OpenAI-compatible model rather than hardcoding `SmolLM3-3B` or OpenRouter.
+- **Resolution**:
+  - `LLMClient` and `LLMRouter` target any OpenAI-compatible `/chat/completions` endpoint configured via `[engine.llm]` (`local_base_url`, `local_model`, `remote_model`, `remote_fallback_model`) or CLI `--endpoint` / `--model`.
+  - Current defaults: `http://localhost:8336/v1` with `gemma4-e4b` (local) and `gemini-4-neon` / `gemini-2.5-flash` (remote).
+  - Renamed `build_local_smollm3_messages` → `build_conversation_messages` (`hal9000_inside/llm/prompts.py`).
+
+## Decision 20: Strict Two-Mode Model, Push-to-Talk Removal, and `F9` Enable Toggle (Supersedes PTT/Keymap Parts of Decisions 11, 15, 18)
+- **Context**: Overlapping Push-to-Talk, mute, sleep, and chat states created ambiguous desktop interactions.
+- **Resolution**:
+  - When enabled, HAL 9000 has only **two** modes:
+    1. **Silent Chat**: chat window open and active; mic off, speaker muted, HAL awake (sleep/mic/mute locked).
+    2. **Vocal Mode**: chat window closed or open and **grayed** (read-only live transcript of spoken `EVT_DIALOGUE` turns); mic, **Speaker** (inverted from "Mute speaker" so ON = unmuted), and sleep are freely toggleable.
+  - Removed Push-to-Talk completely across audio controller, meters, IPC (`CMD_TOGGLE_PTT`, `CMD_RENEW_PTT_LEASE`), CLI (`--push-to-talk`), config, terminal UI, settings, and GNOME extension.
+  - Rebound `F9` across `HalWindow`, `SilentChatWindow`, and terminal listener to toggle HAL 9000 enabled/disabled (`CMD_SET_ENABLED`).
+
+## Decision 21: Dual Prompts & Low-Latency Streaming Optimizations (Extends Decisions 7–8)
+- **Context**: Spoken replies need concise delivery while Silent Chat benefits from unrestricted written responses; local turn latency can be reduced significantly via KV-cache reuse and earlier TTS start.
+- **Resolution**:
+  - **Two Prompts**: Vocal Mode uses `DEFAULT_HAL_PERSONA_INSTRUCTIONS` (**under 50 words**, `max_tokens=96–112`); Silent Chat uses `DEFAULT_HAL_SILENT_CHAT_PERSONA_INSTRUCTIONS` (**no word limit**, basic Markdown allowed, `max_tokens=1024`).
+  - **KV-Cache Reuse**: `build_conversation_messages(..., kv_cache_friendly=True)` places static instructions + persona state first, and `LLMClient` passes `"cache_prompt": true` for local endpoints.
+  - **Early Phrase Segmentation & Direct Piper PCM**: `SentenceClauseStreamSegmenter` flushes the opening phrase early (`first_clause_min_words=4`, natural prosodic breaks at 4–7 words), `HalPiperTTS` reads `chunk.audio_int16_bytes` directly from `PiperVoice.synthesize()` (no WAV wrapper), pre-generation memory search and recent turns run concurrently via `asyncio.gather`, and excess trailing VAD silence is trimmed before STT.
+
     - Procedural Cairo rendering: dark machined bezel, inner radial gradient ruby lens, and dynamic central highlight whose radius and glow intensity modulate smoothly with RMS speech amplitude.
     - Fallback on disconnect: central lens switches to subdued offline state; shows disconnected badge with explicit "Start HAL" button.
   - **First-Audio Latency Regression Budget**:

@@ -1,8 +1,10 @@
 # ADR-0001: Local SmolLM3 Supervised Inference & Parallel Remote Second-Thought Architecture
 
-- **Status**: Accepted
-- **Date**: 2026-10-24
+- **Status**: Superseded in part by [ADR-0002](./0002-model-agnostic-two-mode-streaming.md) (v0.8.5)
+- **Date**: 2026-10-24 (updated 2026-12-20)
 - **Context**: `hal9000-inside` v0.5.0 architecture rewrite
+
+> **Supersession Note (v0.8.5):** The local-first + parallel asynchronous second-thought + bounded `<local_context>` / `<remote_context>` architecture introduced here remains in effect, but model selection, prompt ordering, operating modes, and streaming segmentation are now governed by [ADR-0002](./0002-model-agnostic-two-mode-streaming.md). In particular, HAL 9000 is now **model-agnostic** over OpenAI-compatible endpoints (not tied to `SmolLM3-3B` or OpenRouter), uses KV-cache-friendly static-prefix-first prompt ordering (`build_conversation_messages`), separates Vocal Mode and Silent Chat prompts, and removes Push-to-Talk.
 
 ---
 
