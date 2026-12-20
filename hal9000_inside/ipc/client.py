@@ -7,13 +7,10 @@ Dispatches messages onto the GLib main loop (thread-safe) using GLib.idle_add.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
 import threading
-import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional, Union
 
 from .protocol import IpcMessage, MessageType, get_default_ipc_socket_path
 

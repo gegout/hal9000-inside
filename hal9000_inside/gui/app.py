@@ -9,7 +9,7 @@ GNOME Shell top-bar indicator) with a clean, resizable Adwaita tabbed window:
 
 Closing the window hides it while keeping HAL 9000 and its GNOME top-bar
 indicator running in the background. Left-clicking the top-bar indicator
-toggles visibility, and F9 toggles HAL 9000 enabled/disabled.
+toggles visibility.
 """
 
 from __future__ import annotations
@@ -76,11 +76,6 @@ class HalWindow(Adw.ApplicationWindow):
         # Hide on close instead of terminating the app/daemon
         self.connect("close-request", self._on_close_request)
 
-        # Key controller for F9 (toggle HAL enabled) & Esc (hide window)
-        key_ctrl = Gtk.EventControllerKey.new()
-        key_ctrl.connect("key-pressed", self._on_key_pressed)
-        self.add_controller(key_ctrl)
-
     def _add_tab(self, widget: Gtk.Widget, name: str, title: str, icon_name: str) -> None:
         page = self.stack.add_titled(widget, name, title)
         page.set_icon_name(icon_name)
@@ -112,17 +107,6 @@ class HalWindow(Adw.ApplicationWindow):
     def _on_close_request(self, *_) -> bool:
         self.set_visible(False)
         return True
-
-    def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
-        if keyval == Gdk.KEY_F9:
-            app = self.get_application()
-            if app and hasattr(app, "toggle_hal_enabled"):
-                app.toggle_hal_enabled()
-            return True
-        if keyval == Gdk.KEY_Escape:
-            self.set_visible(False)
-            return True
-        return False
 
     def toggle_visibility(self) -> None:
         if self.is_visible():
@@ -202,19 +186,12 @@ class HalGuiApp(Adw.Application):
             self.window.present()
         return 0
 
-    def toggle_hal_enabled(self) -> None:
-        """Toggle HAL 9000 enabled/disabled state (bound to F9)."""
-        target = not self._hal_enabled
-        self._hal_enabled = target
-        self.client.send_command(MessageType.CMD_SET_ENABLED, {"enabled": target})
-
     def _open_silent_chat_window(self) -> None:
         if not self.chat_window:
             self.chat_window = SilentChatWindow(
                 self,
                 send_cmd=lambda t, p: self.client.send_command(t, p),
                 on_explicit_close=lambda: self.client.send_command(MessageType.CMD_EXIT_SILENT_CHAT, {}),
-                on_toggle_enabled=self.toggle_hal_enabled,
             )
         self._pending_silent_chat = True
         self.chat_window.set_visible(True)

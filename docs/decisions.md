@@ -258,14 +258,14 @@ This document records implementation decisions resolved autonomously during the 
   - Current defaults: `http://localhost:8336/v1` with `gemma4-e4b` (local) and `gemini-4-neon` / `gemini-2.5-flash` (remote).
   - Renamed `build_local_smollm3_messages` → `build_conversation_messages` (`hal9000_inside/llm/prompts.py`).
 
-## Decision 20: Strict Two-Mode Model, Push-to-Talk Removal, and `F9` Enable Toggle (Supersedes PTT/Keymap Parts of Decisions 11, 15, 18)
-- **Context**: Overlapping Push-to-Talk, mute, sleep, and chat states created ambiguous desktop interactions.
+## Decision 20: Strict Two-Mode Model, Push-to-Talk & Keyboard Control Removal (Supersedes PTT/Keymap Parts of Decisions 11, 15, 18)
+- **Context**: Overlapping Push-to-Talk, mute, sleep, chat, and terminal/window keyboard shortcuts created ambiguous desktop interactions; all controls belong in the UI panels and GNOME top bar.
 - **Resolution**:
   - When enabled, HAL 9000 has only **two** modes:
     1. **Silent Chat**: chat window open and active; mic off, speaker muted, HAL awake (sleep/mic/mute locked).
     2. **Vocal Mode**: chat window closed or open and **grayed** (read-only live transcript of spoken `EVT_DIALOGUE` turns); mic, **Speaker** (inverted from "Mute speaker" so ON = unmuted), and sleep are freely toggleable.
   - Removed Push-to-Talk completely across audio controller, meters, IPC (`CMD_TOGGLE_PTT`, `CMD_RENEW_PTT_LEASE`), CLI (`--push-to-talk`), config, terminal UI, settings, and GNOME extension.
-  - Rebound `F9` across `HalWindow`, `SilentChatWindow`, and terminal listener to toggle HAL 9000 enabled/disabled (`CMD_SET_ENABLED`).
+  - Removed all keyboard shortcut listeners (`_keyboard_listener` in `assistant.py`, `F9` / `Esc` key controllers in `HalWindow` and `SilentChatWindow`). All runtime controls are operated through the desktop UI panels and GNOME top-bar menu.
 
 ## Decision 21: Dual Prompts & Low-Latency Streaming Optimizations (Extends Decisions 7–8)
 - **Context**: Spoken replies need concise delivery while Silent Chat benefits from unrestricted written responses; local turn latency can be reduced significantly via KV-cache reuse and earlier TTS start.

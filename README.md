@@ -2,7 +2,7 @@
 
 > *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-[![Version](https://img.shields.io/badge/version-0.8.5-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Version](https://img.shields.io/badge/version-0.8.6-crimson.svg)](https://github.com/cgegout/hal9000-inside)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
@@ -17,7 +17,7 @@
   - **Concurrent Streaming Pipeline**: Streams tokens incrementally (`stream=True`) from any configured local or remote OpenAI-compatible LLM through `StreamingTokenSanitizer`, early-phrase `SentenceClauseStreamSegmenter`, direct `HalPiperTTS` PCM synthesis (`22,050 Hz`, no WAV round-trip), and ordered playback (`StreamingSpeechPipeline`).
   - **KV-Cache Prefix Reuse**: Places static instructions and persona state at byte 0 (`build_conversation_messages(..., kv_cache_friendly=True)`) and sets `"cache_prompt": true` on local requests so `llama-server` reuses the KV cache across turns.
   - **Per-Segment Delivery State Tracking**: Tracks every speech segment as `generated`, `queued`, `playing`, `completed`, `interrupted`, or `discarded` with played sample offsets so conversation history only records what the user actually heard.
-  - **Keyboard Controls**: Enable/Disable toggle (`F9`), Mute toggle (`M`), Manual Sleep toggle (`S`), Brain View mode toggle (`B`), and instant Speech Interruption (`C`).
+  - **UI & GNOME Top-Bar Controls**: All runtime controls (Enable/Disable, Silent Chat, Speaker, Microphone, Sleep, Settings, Quit) are driven through the GNOME top-bar menu and desktop UI panels—no terminal/window keyboard shortcuts.
 - 💬 **Two-Mode Architecture (Silent Chat vs. Vocal Mode)**
   - **Silent Chat**: Dedicated GTK4/Libadwaita chat window (`hal9000-inside chat` or `hal9000-inside gui --silent-chat`). Locks microphone off, speaker muted, and HAL awake; uses a dedicated text prompt with **no word-count limit** (`max_tokens=1024`) and basic Markdown rendering.
   - **Vocal Mode**: Chat window closed or open & **grayed** (read-only live voice transcript). Microphone, Speaker, and Sleep can be toggled freely; uses a concise spoken prompt (**under 50 words**).
@@ -27,12 +27,12 @@
   - **Dual Bounded Context Summaries ($\le 64$ Tokens Each)**: Independently maintains and atomically persists `<remote_context>` and `<local_context>` in SQLite (`context_snapshots`), immediately purged on `memory.correct()` or `memory.forget()`.
 - 🧠 **Practical Brain Activity Rendering (`--brain-view` & `--brain-log`)**
   - **Non-Blocking `🧠` Stdout Blocks**: Renders committed background cognition events (`SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, `SLEEP`) above the live terminal status line without delaying first-audio latency.
-  - **Runtime View Cycling (`B`)**: Switch between `compact` (default), `full`, and `off` at runtime, or write structured redacted JSONL events via `--brain-log <path>`.
+  - **Configurable View Modes (`--brain-view`)**: Select `compact` (default), `full`, or `off` via CLI / `config.toml`, or write structured redacted JSONL events via `--brain-log <path>`.
 - 💾 **Hybrid Conversational & Semantic Memory (SQLite + Qdrant)**
   - **SQLite (`dialogue_history.db`)** stores verbatim dialogue turns, per-segment speech delivery, episodes, structured memories, bounded context snapshots, segregated internal assessments, and per-turn latency telemetry.
   - **Local Qdrant (`qdrant_storage/`) + Multilingual-E5-Small (ONNX, 384-d)** provides semantic vector recall across `fact`, `preference`, `user_profile`, `decision`, `episode`, `correction`, `curiosity`, and `reflection` categories.
 - 💤 **Autonomous Sleep & Memory Consolidation Cycle**
-  - Automatically enters **Sleep Mode** after configurable silence in Vocal Mode (`--sleep-after 2.0`, or manually via `S` / GNOME panel / headless `hal9000-inside sleep`).
+  - Automatically enters **Sleep Mode** after configurable silence in Vocal Mode (`--sleep-after 2.0`, or manually via the GNOME panel / headless `hal9000-inside sleep`).
   - Runs 4 cognitive phases: **Episodic Replay**, **Memory Consolidation**, **Endogenous Curiosity**, and **Predictive Rehearsal**.
 - 🌐 **Built-In MCP Server, External MCP Clients & Four-Adapter Knowledge Client**
   - Built-in stdio MCP server (`hal9000-inside mcp`) exposing memory and research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
@@ -86,7 +86,7 @@
 
 ### Operating Modes (2-Mode Model When Enabled)
 
-When HAL 9000 is **enabled** (toggled at any time with **`F9`** or the GNOME top-bar **Enabled** switch), it operates in one of exactly **two modes**:
+When HAL 9000 is **enabled** (toggled from the GNOME top-bar **Enabled** switch), it operates in one of exactly **two modes**:
 
 | Mode | Chat Window | Microphone | Speaker | Sleep | Prompt & Token Budget |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -181,7 +181,7 @@ During idle **Sleep Mode**, the `SleepManager` periodically replays recent `epis
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.8.5_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.8.6_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record
@@ -284,16 +284,6 @@ hal9000-inside runlocal
 hal9000-inside runlocal --endpoint http://localhost:11434/v1 --model llama3.2 --system-prompt models/hal9000/system_prompt.md
 ```
 
-#### Interactive Keyboard Controls (`run` & `runlocal`)
-| Key | Action |
-| :--- | :--- |
-| **`F9`** | Toggle HAL 9000 Enabled / Disabled |
-| **`M`** | Toggle Microphone Mute / Unmute |
-| **`B`** | Cycle Brain Activity View mode (`compact → full → off`, ignored during text entry) |
-| **`S`** | Enter or Wake from Cognitive Sleep & Consolidation Mode (Vocal Mode only) |
-| **`C`** | Immediately interrupt and cancel HAL's current speech output |
-| **`Q`** | Gracefully shut down HAL 9000 Inside |
-
 #### Brain Activity View (`--brain-view` & `--brain-log`)
 HAL 9000 renders committed background cognition above the live terminal status line using `🧠` blocks without exposing raw chain-of-thought (`<think>`, `<reasoning>`), internal prompts, or unredacted credentials (`[REDACTED]`):
 - **Events**: `SECOND THOUGHT`, `DEEP SEARCH`, `FINDINGS`, `CONTEXT`, `REFLECTION`, and `SLEEP`.
@@ -333,7 +323,7 @@ hal9000-inside gui --toggle
 hal9000-inside gui --open-settings
 ```
 
-*Note: Pressing <kbd>F9</kbd> in the desktop window, Silent Chat window, or terminal toggles HAL 9000 enabled/disabled.*
+*Note: All runtime controls (Enabled, Silent Chat, Speaker, Microphone, Sleep, Settings, Quit) are operated through the GNOME top-bar menu and desktop UI panels.*
 
 ### 7. Model Context Protocol Server (`mcp`)
 Run HAL 9000's built-in stdio MCP server for external MCP clients:

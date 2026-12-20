@@ -1,10 +1,8 @@
 """Audio capture, playback, resampling, half-duplex, and VAD support."""
 
 import asyncio
-import collections
 import logging
 import math
-import struct
 import time
 from typing import AsyncGenerator, Callable, Optional, Tuple
 import numpy as np

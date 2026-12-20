@@ -460,10 +460,7 @@ class TerminalUI:
                 f"{c_bold}{c_red}       HAL 9000 INSIDE - VOICE ASSISTANT{version_str}       {c_reset}",
                 f"{c_bold}{c_white}  \"Good afternoon, gentlemen. I am a HAL 9000 computer.\" {c_reset}",
                 f"{c_bold}{c_red}======================================================{c_reset}",
-                (
-                    f"{c_dim}Controls: [F9] Enable/Disable | [M] Mute | [C] Cancel | "
-                    f"[B] Brain ({self._brain_view_mode}) | [S] Sleep | [Q] Quit{c_reset}\n"
-                ),
+                f"{c_dim}Use the GNOME top-bar menu or desktop UI panels to control HAL 9000.{c_reset}\n",
             ]
             self._write_committed_block_locked("\n".join(lines) + "\n")
 
@@ -604,7 +601,7 @@ class TerminalUI:
                 status_desc = f"{c_blue}Sleeping...{c_reset}"
             elif self.current_state == "MUTED":
                 icon = self.STATUS_ICONS["MUTED"]
-                status_desc = f"{c_yellow}Muted (press [M] to unmute){c_reset}"
+                status_desc = f"{c_yellow}Muted{c_reset}"
             else:
                 status_desc = clean_detail
 

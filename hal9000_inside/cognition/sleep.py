@@ -165,14 +165,6 @@ class SleepManager:
         elapsed_min = (self.clock.time() - start_time) / 60.0
         return elapsed_min >= self.budget.max_minutes
 
-    def _curiosity_budget_exhausted(self) -> bool:
-        """Check if active curiosity search budget (tokens/fetches) is exhausted."""
-        if self.tokens_used >= self.budget.max_tokens:
-            return True
-        if self.web_fetches_used >= self.budget.max_web_fetches:
-            return True
-        return False
-
     async def run_sleep_cycle(
         self,
         ui_callback: Optional[Callable[[int, int, int, bool, float], None]] = None,

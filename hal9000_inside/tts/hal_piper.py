@@ -7,8 +7,7 @@ import logging
 import os
 import re
 import wave
-from typing import AsyncGenerator, Callable, List, Optional
-import numpy as np
+from typing import Callable, List, Optional
 
 logger = logging.getLogger(__name__)
 

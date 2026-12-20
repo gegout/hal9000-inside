@@ -138,12 +138,10 @@ class SilentChatWindow(Adw.ApplicationWindow):
         app: Adw.Application,
         send_cmd: Callable[[Any, Dict[str, Any]], Any],
         on_explicit_close: Optional[Callable[[], None]] = None,
-        on_toggle_enabled: Optional[Callable[[], None]] = None,
     ):
         super().__init__(application=app, title="HAL 9000 — Silent Chat")
         self.send_cmd = send_cmd
         self.on_explicit_close = on_explicit_close
-        self.on_toggle_enabled = on_toggle_enabled
         self.set_default_size(600, 560)
         self.set_resizable(True)
         self.add_css_class("hal-chat-window")
@@ -163,10 +161,6 @@ class SilentChatWindow(Adw.ApplicationWindow):
         self._install_css()
         self._build_ui()
         self.connect("close-request", self._on_close_request)
-
-        win_key_ctrl = Gtk.EventControllerKey.new()
-        win_key_ctrl.connect("key-pressed", self._on_window_key_pressed)
-        self.add_controller(win_key_ctrl)
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -337,9 +331,9 @@ class SilentChatWindow(Adw.ApplicationWindow):
             self._input_view.set_editable(False)
             self._send_btn.set_sensitive(False)
             if not self._hal_enabled:
-                self._banner_label.set_text("HAL 9000 disabled  ·  Press F9 to enable")
+                self._banner_label.set_text("HAL 9000 disabled  ·  Enable from the GNOME top bar")
                 self._placeholder.set_text("HAL 9000 is disabled")
-                self._footer.set_text("Press F9 to enable HAL 9000.")
+                self._footer.set_text("Enable HAL 9000 from the GNOME top-bar menu.")
             elif self._hal_sleeping:
                 self._banner_label.set_text("Vocal mode (Sleeping)  ·  Live voice transcript")
                 self._placeholder.set_text("Read-only in vocal mode")
@@ -495,18 +489,7 @@ class SilentChatWindow(Adw.ApplicationWindow):
     def _on_input_changed(self, buf: Gtk.TextBuffer) -> None:
         self._placeholder.set_visible(buf.get_char_count() == 0)
 
-    def _on_window_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
-        if keyval == Gdk.KEY_F9:
-            if self.on_toggle_enabled:
-                self.on_toggle_enabled()
-            return True
-        return False
-
     def _on_input_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
-        if keyval == Gdk.KEY_F9:
-            if self.on_toggle_enabled:
-                self.on_toggle_enabled()
-            return True
         if not (self._hal_enabled and self._silent_chat_confirmed):
             return True
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):

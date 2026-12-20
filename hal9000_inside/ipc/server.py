@@ -12,15 +12,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set, Union
 
 from .protocol import (
     IpcMessage,
     MessageType,
     get_default_ipc_socket_path,
-    get_default_panel_ipc_socket_path,
 )
 
 logger = logging.getLogger(__name__)

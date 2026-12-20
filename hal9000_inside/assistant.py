@@ -738,8 +738,7 @@ class Hal9000Assistant:
         self._capture = capture
         frame_samples = 480  # 30 ms @ 16 kHz
 
-        # Start keyboard control listener in background
-        threading.Thread(target=self._keyboard_listener, daemon=True).start()
+        # Interactive controls are owned by the desktop UI panels and GNOME top-bar extension
 
         if self._initial_sleep and self.enabled:
             await self.enter_sleep()
@@ -3431,82 +3430,6 @@ class Hal9000Assistant:
             self._cancel_current = False
             self._last_speech_time = time.monotonic()
         self._emit_indicator_status()
-
-    def _keyboard_listener(self):
-        """Listens for user commands from stdin (F9 Enable/Disable, Mute, Cancel, Sleep, Quit)."""
-        import termios
-        import tty
-        import select
-
-        if not sys.stdin.isatty():
-            return
-
-        fd = sys.stdin.fileno()
-        old_settings = None
-        try:
-            old_settings = termios.tcgetattr(fd)
-            tty.setcbreak(fd)
-            while self.running:
-                # Use select with timeout so the thread exits promptly when self.running is False
-                r, _, _ = select.select([sys.stdin], [], [], 0.2)
-                if not r:
-                    continue
-                ch = sys.stdin.read(1)
-                if ch in ('q', 'Q', '\x03'):  # Q or Ctrl+C
-                    self.running = False
-                    self.tts.cancel()
-                    self.playback.stop()
-                    if self.is_sleeping:
-                        self.sleep_manager.request_wake()
-                    break
-                elif ch in ('s', 'S'):  # Toggle sleep (only in vocal mode)
-                    if self.silent_chat.active:
-                        continue
-                    self._cancel_current = True
-                    self.tts.cancel()
-                    self.playback.stop()
-                    self.audio_ctrl.notify_playback_stopped()
-                    self._toggle_sleep_event.set()
-                elif ch in ('b', 'B'):  # Cycle brain view mode (compact -> full -> off)
-                    if not self.ui.is_text_input_active():
-                        new_mode = self.brain_controller.cycle_view_mode()
-                        self.brain_view = new_mode
-                        self.ui.set_brain_view_mode(new_mode)
-                elif ch == '\x1b':  # Escape sequence (e.g. F9 key in ANSI is \x1b[20~)
-                    # Read potential trailing characters of function key
-                    import select as _sel
-                    seq = ch
-                    while _sel.select([sys.stdin], [], [], 0.05)[0]:
-                        seq += sys.stdin.read(1)
-                    if "[20~" in seq:
-                        # F9 key toggles HAL 9000 enabled state
-                        self._apply_enabled_state(not self.enabled)
-                elif self.is_sleeping:
-                    # While asleep, ignore all other keys except Q, S, B, and F9
-                    continue
-                elif ch in ('c', 'C'):  # Cancel
-                    self._cancel_current = True
-                    self.tts.cancel()
-                    self.playback.stop()
-                    self.audio_ctrl.notify_playback_stopped()
-                    self.ui.set_state("LISTENING")
-                elif ch in ('m', 'M'):  # Toggle microphone mute
-                    if self.silent_chat.is_audio_locked():
-                        continue
-                    is_muted = not self.audio_ctrl.muted
-                    self.audio_ctrl.set_muted(is_muted)
-                    if is_muted:
-                        self.ui.set_state("MUTED")
-                    else:
-                        self.ui.set_state("LISTENING", "Microphone unmuted")
-        except Exception:
-            pass
-        finally:
-            if old_settings is not None:
-                try:
-                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-                except Exception:
-                    pass
 
     async def _process_silent_chat_turn(self, user_text: str, message_id: str) -> None:
         """Process a Silent Chat message through HAL's unified memory, persona, and streaming LLM.

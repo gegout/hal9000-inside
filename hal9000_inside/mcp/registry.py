@@ -96,13 +96,6 @@ def make_namespaced_tool_id(server_id: str, tool_name: str) -> str:
     return f"{safe_srv}__{safe_tool}"
 
 
-def split_namespaced_tool_id(namespaced: str) -> Tuple[str, str]:
-    if "__" in namespaced:
-        s, t = namespaced.split("__", 1)
-        return s, t
-    return "", namespaced
-
-
 def validate_stdio_command(command: str, args: List[str]) -> Tuple[bool, str]:
     """Validate stdio executable & arguments; never allow shell-wrapper invocation."""
     cmd = (command or "").strip()

@@ -23,7 +23,7 @@ Permanent top-bar access and live telemetry for HAL 9000 on Ubuntu 26.04 Wayland
 - **Left-click:** toggles the HAL 9000 desktop window (`hal9000-inside gui --toggle`). Closing the window leaves HAL and the top-bar indicator running.
 - **Right-click:** opens the quick-control menu (**Silent Chat** CTA button, `Enabled`, `Speaker` [ON = unmuted, OFF = muted], `Microphone`, `Sleep`, `Local model` and `Remote model` health, expandable `Health details`, `Open Settings`, and `Quit HAL` / `Start HAL`).
 - **Two-mode locking:** While **Silent Chat** is active, `Speaker`, `Microphone`, and `Sleep` are shown locked (speaker muted, microphone off, HAL awake) and an **Exit Silent Chat (Restore voice)** action is displayed. Exiting Silent Chat returns HAL to Vocal Mode (leaving the chat window grayed/read-only if still open).
-- **Independent states:** `Enabled` is independent of `Sleep` and `Speaker`. Disabling HAL (via menu or `F9`) exits Silent Chat if active and stops audio capture and speech output without terminating the daemon.
+- **Independent states:** `Enabled` is independent of `Sleep` and `Speaker`. Disabling HAL from the GNOME top-bar menu exits Silent Chat if active and stops audio capture and speech output without terminating the daemon.
 
 ## Installation, Update & Removal (Ubuntu Host)
 
@@ -32,7 +32,7 @@ Permanent top-bar access and live telemetry for HAL 9000 on Ubuntu 26.04 Wayland
 ### Option A — Install from the packaged extension artifact
 
 ```bash
-gnome-extensions install --force dist/hal9000@canonical.com-0.8.5.shell-extension.zip
+gnome-extensions install --force dist/hal9000@canonical.com-0.8.6.shell-extension.zip
 gnome-extensions enable hal9000@canonical.com
 ```
 

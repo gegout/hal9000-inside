@@ -35,8 +35,7 @@ When HAL 9000 is **enabled**, there are only **two** operating modes (`hal9000_i
    - Chat window is closed, or open and **grayed** (read-only).
    - Microphone can be toggled on/off, **Speaker** can be toggled on (unmuted) or off (muted), and HAL can sleep or remain awake.
    - When the chat window is open and grayed in Vocal Mode, live `EVT_DIALOGUE` turns are appended so the user can read spoken interactions in real time.
-- **Push-to-Talk Removed**: All PTT state, IPC commands (`CMD_TOGGLE_PTT`, `CMD_RENEW_PTT_LEASE`), lease timers, CLI flags (`--push-to-talk`), config keys, and GNOME switch/icons are removed.
-- **`F9` Keybinding**: Pressing `F9` (in `HalWindow`, `SilentChatWindow`, or terminal) toggles HAL 9000 **enabled/disabled** (`CMD_SET_ENABLED`). Disabling HAL cleanly exits Silent Chat if active.
+- **Push-to-Talk & Keyboard Controls Removed**: All PTT state, IPC commands (`CMD_TOGGLE_PTT`, `CMD_RENEW_PTT_LEASE`), lease timers, CLI flags (`--push-to-talk`), config keys, GNOME switch/icons, and terminal/window keyboard shortcuts (`_keyboard_listener`, `F9`, `Esc`, `M`, `B`, `S`, `C`, `Q`) are removed. All runtime interaction is driven exclusively through the desktop UI panels and the GNOME top-bar extension.
 
 ### 2.3 Separate Prompts & Token Budgets for Vocal Mode vs. Silent Chat
 - **Vocal Mode (`silent_chat=False`)**: Uses `DEFAULT_HAL_PERSONA_INSTRUCTIONS` (and `models/hal9000/system_prompt.md`) with a **50-word** spoken conciseness rule and `max_tokens = 96` (`local_only`) / `112` (streaming).
