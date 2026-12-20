@@ -32,7 +32,7 @@ Permanent top-bar access and live telemetry for HAL 9000 on Ubuntu 26.04 Wayland
 ### Option A — Install from the packaged extension artifact
 
 ```bash
-gnome-extensions install --force dist/hal900@canonical.com-0.9.0.shell-extension.zip
+gnome-extensions install --force dist/hal900@canonical.com-0.10.0.shell-extension.zip
 gnome-extensions enable hal9000@canonical.com
 ```
 

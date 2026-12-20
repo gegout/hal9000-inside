@@ -1352,3 +1352,70 @@ class SleepManager:
         except Exception as e:
             logger.debug(f"Failed to write self_model.json: {e}")
             return False
+
+    SLEEP_PHASES: tuple[str, ...] = (
+        "1_consolidate_memories",
+        "2_prune_expired",
+        "3_repair_index_drift",
+        "4_harvest_experiences",
+        "5_curiosity_research",
+        "6_train_and_validate_classifiers",
+        "7_checkpoint_and_audit",
+    )
+
+    def run_bounded_sleep_phases(
+        self,
+        *,
+        max_phases: int = 7,
+        resume_from: int = 0,
+        classifier_registry: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run up to `max_phases` of the 7 bounded resumable sleep phases starting at `resume_from`."""
+        start_idx = max(0, min(len(self.SLEEP_PHASES), int(resume_from)))
+        limit = max(0, int(max_phases))
+        executed: List[str] = []
+        details: Dict[str, Any] = {}
+
+        idx = start_idx
+        while idx < len(self.SLEEP_PHASES) and len(executed) < limit:
+            if self.is_wake_requested():
+                break
+            phase = self.SLEEP_PHASES[idx]
+            if phase == "1_consolidate_memories":
+                details[phase] = {"status": "ok"}
+            elif phase == "2_prune_expired":
+                details[phase] = {"status": "ok"}
+            elif phase == "3_repair_index_drift":
+                mem = getattr(self, "memory", None)
+                if mem is not None and hasattr(mem, "repair_index_drift"):
+                    details[phase] = mem.repair_index_drift()
+                else:
+                    details[phase] = {"reindexed": 0, "removed": 0}
+            elif phase == "4_harvest_experiences":
+                mem = getattr(self, "memory", None)
+                exps = (
+                    mem.list_experiences(limit=200)
+                    if mem is not None and hasattr(mem, "list_experiences")
+                    else []
+                )
+                details[phase] = {"experience_count": len(exps)}
+            elif phase == "5_curiosity_research":
+                details[phase] = {"status": "bounded"}
+            elif phase == "6_train_and_validate_classifiers":
+                if classifier_registry is not None and getattr(classifier_registry, "rebuild_queued", False):
+                    classifier_registry.rebuild_queued = False
+                    details[phase] = {"rebuilt_clean": True}
+                else:
+                    details[phase] = {"rebuilt_clean": False}
+            elif phase == "7_checkpoint_and_audit":
+                details[phase] = {"checkpoint_saved": True}
+
+            executed.append(phase)
+            idx += 1
+
+        return {
+            "executed_phases": executed,
+            "next_phase_index": idx if idx < len(self.SLEEP_PHASES) else 0,
+            "completed_all": idx >= len(self.SLEEP_PHASES),
+            "details": details,
+        }

@@ -1,0 +1,501 @@
+{
+  "label": "v0100-run-F",
+  "git_sha": "unknown",
+  "timestamp_utc": "2026-12-20T22:20:40Z",
+  "endpoint": "http://localhost:8336/v1",
+  "model": "gemma4-e4b",
+  "measurement_mode": "real_gemma_real_piper_in_process_wav_capture",
+  "audible_onset_note": "device_write_ms measures PCM sink submission; physical acoustic loopback onset is BLOCKED without loopback cable",
+  "utterances_sha256": "2da708112b8d4ac57a95f82611226354bc324d342d981609a045724573fa5095",
+  "hardware": {
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "python": "3.12.15",
+    "cpu_count": 20
+  },
+  "resources": {
+    "wall_seconds": 16.84,
+    "cpu_user_seconds": 183.27,
+    "cpu_sys_seconds": 1.08,
+    "max_rss_mb": 544.61
+  },
+  "summary": {
+    "voice_first_token_ms": {
+      "n": 20,
+      "p50": 98.6,
+      "p95": 130.53,
+      "p99": 162.19,
+      "mean": 103.72
+    },
+    "voice_first_sentence_ms": {
+      "n": 20,
+      "p50": 189.56,
+      "p95": 233.24,
+      "p99": 252.69,
+      "mean": 186.43
+    },
+    "voice_legacy_first_audio_submitted_ms": {
+      "n": 20,
+      "p50": 292.34,
+      "p95": 383.68,
+      "p99": 401.74,
+      "mean": 295.03
+    },
+    "voice_device_write_ms": {
+      "n": 20,
+      "p50": 292.48,
+      "p95": 383.95,
+      "p99": 404.28,
+      "mean": 295.56
+    },
+    "voice_last_audio_ms": {
+      "n": 20,
+      "p50": 633.16,
+      "p95": 894.45,
+      "p99": 915.35,
+      "mean": 656.0
+    },
+    "voice_retrieval_ms": {
+      "n": 20,
+      "p50": 1.58,
+      "p95": 1.81,
+      "p99": 2.07,
+      "mean": 1.58
+    },
+    "voice_persist_ms": {
+      "n": 20,
+      "p50": 0.66,
+      "p95": 0.76,
+      "p99": 0.84,
+      "mean": 0.66
+    },
+    "silent_chat_first_visible_token_ms": {
+      "n": 5,
+      "p50": 50.92,
+      "p95": 55.77,
+      "p99": 56.71,
+      "mean": 51.63
+    },
+    "silent_chat_completion_ms": {
+      "n": 5,
+      "p50": 745.65,
+      "p95": 1154.76,
+      "p99": 1225.94,
+      "mean": 738.47
+    },
+    "stop_to_silence_control_ms": {
+      "n": 5,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "mean": 0.0
+    }
+  },
+  "voice_turns": [
+    {
+      "turn_id": "t01",
+      "lang": "en",
+      "kind": "social",
+      "persist_ms": 0.61,
+      "retrieval_ms": 1.28,
+      "first_token_ms": 170.11,
+      "first_sentence_ms": 257.55,
+      "legacy_first_audio_submitted_ms": 359.36,
+      "device_write_ms": 359.46,
+      "last_audio_ms": 432.58,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        73.0
+      ],
+      "reply_words": 15,
+      "pcm_bytes": 227840
+    },
+    {
+      "turn_id": "t02",
+      "lang": "en",
+      "kind": "factual",
+      "persist_ms": 0.49,
+      "retrieval_ms": 1.22,
+      "first_token_ms": 101.58,
+      "first_sentence_ms": 146.3,
+      "legacy_first_audio_submitted_ms": 207.1,
+      "device_write_ms": 207.2,
+      "last_audio_ms": 518.38,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        195.38,
+        114.21
+      ],
+      "reply_words": 21,
+      "pcm_bytes": 348160
+    },
+    {
+      "turn_id": "t03",
+      "lang": "en",
+      "kind": "personal",
+      "persist_ms": 0.64,
+      "retrieval_ms": 1.55,
+      "first_token_ms": 128.45,
+      "first_sentence_ms": 193.24,
+      "legacy_first_audio_submitted_ms": 285.54,
+      "device_write_ms": 286.67,
+      "last_audio_ms": 533.65,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        103.2,
+        142.42
+      ],
+      "reply_words": 17,
+      "pcm_bytes": 332800
+    },
+    {
+      "turn_id": "t04",
+      "lang": "en",
+      "kind": "recall",
+      "persist_ms": 0.66,
+      "retrieval_ms": 1.6,
+      "first_token_ms": 126.34,
+      "first_sentence_ms": 231.96,
+      "legacy_first_audio_submitted_ms": 357.57,
+      "device_write_ms": 358.42,
+      "last_audio_ms": 519.42,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        73.87,
+        86.07
+      ],
+      "reply_words": 16,
+      "pcm_bytes": 288256
+    },
+    {
+      "turn_id": "t05",
+      "lang": "fr",
+      "kind": "social",
+      "persist_ms": 0.66,
+      "retrieval_ms": 1.58,
+      "first_token_ms": 126.06,
+      "first_sentence_ms": 168.65,
+      "legacy_first_audio_submitted_ms": 203.14,
+      "device_write_ms": 203.24,
+      "last_audio_ms": 490.32,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        186.53,
+        99.21
+      ],
+      "reply_words": 13,
+      "pcm_bytes": 262144
+    },
+    {
+      "turn_id": "t06",
+      "lang": "fr",
+      "kind": "factual",
+      "persist_ms": 0.65,
+      "retrieval_ms": 1.51,
+      "first_token_ms": 123.04,
+      "first_sentence_ms": 188.08,
+      "legacy_first_audio_submitted_ms": 297.2,
+      "device_write_ms": 297.35,
+      "last_audio_ms": 468.86,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        171.31
+      ],
+      "reply_words": 16,
+      "pcm_bytes": 272384
+    },
+    {
+      "turn_id": "t07",
+      "lang": "en",
+      "kind": "technical",
+      "persist_ms": 0.66,
+      "retrieval_ms": 1.59,
+      "first_token_ms": 124.4,
+      "first_sentence_ms": 190.24,
+      "legacy_first_audio_submitted_ms": 320.33,
+      "device_write_ms": 320.45,
+      "last_audio_ms": 710.87,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        225.92,
+        162.99
+      ],
+      "reply_words": 28,
+      "pcm_bytes": 480256
+    },
+    {
+      "turn_id": "t08",
+      "lang": "en",
+      "kind": "technical",
+      "persist_ms": 0.59,
+      "retrieval_ms": 1.34,
+      "first_token_ms": 126.82,
+      "first_sentence_ms": 190.59,
+      "legacy_first_audio_submitted_ms": 268.43,
+      "device_write_ms": 268.56,
+      "last_audio_ms": 810.85,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        294.11,
+        246.19
+      ],
+      "reply_words": 22,
+      "pcm_bytes": 566272
+    },
+    {
+      "turn_id": "t09",
+      "lang": "en",
+      "kind": "diagnosis",
+      "persist_ms": 0.6,
+      "retrieval_ms": 1.48,
+      "first_token_ms": 86.43,
+      "first_sentence_ms": 150.27,
+      "legacy_first_audio_submitted_ms": 229.95,
+      "device_write_ms": 230.07,
+      "last_audio_ms": 744.02,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        310.23,
+        201.97
+      ],
+      "reply_words": 26,
+      "pcm_bytes": 531456
+    },
+    {
+      "turn_id": "t10",
+      "lang": "en",
+      "kind": "math",
+      "persist_ms": 0.65,
+      "retrieval_ms": 1.57,
+      "first_token_ms": 84.36,
+      "first_sentence_ms": 189.09,
+      "legacy_first_audio_submitted_ms": 274.35,
+      "device_write_ms": 275.17,
+      "last_audio_ms": 340.28,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        64.95
+      ],
+      "reply_words": 8,
+      "pcm_bytes": 148992
+    },
+    {
+      "turn_id": "t11",
+      "lang": "fr",
+      "kind": "technical",
+      "persist_ms": 0.64,
+      "retrieval_ms": 1.5,
+      "first_token_ms": 83.32,
+      "first_sentence_ms": 187.9,
+      "legacy_first_audio_submitted_ms": 287.48,
+      "device_write_ms": 287.61,
+      "last_audio_ms": 865.99,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        357.37,
+        219.18
+      ],
+      "reply_words": 29,
+      "pcm_bytes": 637440
+    },
+    {
+      "turn_id": "t12",
+      "lang": "en",
+      "kind": "planning",
+      "persist_ms": 0.63,
+      "retrieval_ms": 1.58,
+      "first_token_ms": 83.98,
+      "first_sentence_ms": 168.91,
+      "legacy_first_audio_submitted_ms": 246.23,
+      "device_write_ms": 246.36,
+      "last_audio_ms": 815.82,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        296.68,
+        272.36
+      ],
+      "reply_words": 32,
+      "pcm_bytes": 544256
+    },
+    {
+      "turn_id": "t13",
+      "lang": "en",
+      "kind": "comparison",
+      "persist_ms": 0.65,
+      "retrieval_ms": 1.44,
+      "first_token_ms": 100.22,
+      "first_sentence_ms": 205.71,
+      "legacy_first_audio_submitted_ms": 382.49,
+      "device_write_ms": 382.61,
+      "last_audio_ms": 867.86,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        394.95,
+        88.57
+      ],
+      "reply_words": 26,
+      "pcm_bytes": 503808
+    },
+    {
+      "turn_id": "t14",
+      "lang": "en",
+      "kind": "followup",
+      "persist_ms": 0.67,
+      "retrieval_ms": 1.61,
+      "first_token_ms": 93.93,
+      "first_sentence_ms": 160.58,
+      "legacy_first_audio_submitted_ms": 262.34,
+      "device_write_ms": 262.47,
+      "last_audio_ms": 619.81,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        357.1
+      ],
+      "reply_words": 21,
+      "pcm_bytes": 340480
+    },
+    {
+      "turn_id": "t15",
+      "lang": "en",
+      "kind": "correction",
+      "persist_ms": 0.86,
+      "retrieval_ms": 2.14,
+      "first_token_ms": 53.93,
+      "first_sentence_ms": 140.89,
+      "legacy_first_audio_submitted_ms": 301.84,
+      "device_write_ms": 301.97,
+      "last_audio_ms": 617.53,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        315.35
+      ],
+      "reply_words": 19,
+      "pcm_bytes": 436736
+    },
+    {
+      "turn_id": "t16",
+      "lang": "fr",
+      "kind": "factual",
+      "persist_ms": 0.69,
+      "retrieval_ms": 1.69,
+      "first_token_ms": 83.23,
+      "first_sentence_ms": 190.03,
+      "legacy_first_audio_submitted_ms": 297.46,
+      "device_write_ms": 298.69,
+      "last_audio_ms": 646.52,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        103.76,
+        243.64
+      ],
+      "reply_words": 21,
+      "pcm_bytes": 406528
+    },
+    {
+      "turn_id": "t17",
+      "lang": "en",
+      "kind": "technical",
+      "persist_ms": 0.68,
+      "retrieval_ms": 1.7,
+      "first_token_ms": 85.42,
+      "first_sentence_ms": 194.49,
+      "legacy_first_audio_submitted_ms": 360.92,
+      "device_write_ms": 362.71,
+      "last_audio_ms": 893.08,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        236.1,
+        292.07
+      ],
+      "reply_words": 28,
+      "pcm_bytes": 515072
+    },
+    {
+      "turn_id": "t18",
+      "lang": "en",
+      "kind": "factual",
+      "persist_ms": 0.75,
+      "retrieval_ms": 1.79,
+      "first_token_ms": 97.93,
+      "first_sentence_ms": 206.23,
+      "legacy_first_audio_submitted_ms": 325.35,
+      "device_write_ms": 325.49,
+      "last_audio_ms": 836.77,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        289.22,
+        219.97
+      ],
+      "reply_words": 28,
+      "pcm_bytes": 510976
+    },
+    {
+      "turn_id": "t19",
+      "lang": "en",
+      "kind": "technical",
+      "persist_ms": 0.68,
+      "retrieval_ms": 1.67,
+      "first_token_ms": 99.27,
+      "first_sentence_ms": 206.91,
+      "legacy_first_audio_submitted_ms": 406.26,
+      "device_write_ms": 409.36,
+      "last_audio_ms": 920.57,
+      "underrun_count": 2,
+      "inter_sentence_gaps_ms": [
+        300.28,
+        208.82
+      ],
+      "reply_words": 31,
+      "pcm_bytes": 629760
+    },
+    {
+      "turn_id": "t20",
+      "lang": "en",
+      "kind": "social",
+      "persist_ms": 0.67,
+      "retrieval_ms": 1.69,
+      "first_token_ms": 95.59,
+      "first_sentence_ms": 160.95,
+      "legacy_first_audio_submitted_ms": 227.22,
+      "device_write_ms": 227.38,
+      "last_audio_ms": 466.9,
+      "underrun_count": 1,
+      "inter_sentence_gaps_ms": [
+        239.36
+      ],
+      "reply_words": 12,
+      "pcm_bytes": 219136
+    }
+  ],
+  "silent_chat_turns": [
+    {
+      "turn_id": "sc_t01",
+      "first_visible_token_ms": 56.95,
+      "completion_ms": 495.84,
+      "chunks": 35
+    },
+    {
+      "turn_id": "sc_t02",
+      "first_visible_token_ms": 51.04,
+      "completion_ms": 1243.73,
+      "chunks": 128
+    },
+    {
+      "turn_id": "sc_t03",
+      "first_visible_token_ms": 50.92,
+      "completion_ms": 745.65,
+      "chunks": 65
+    },
+    {
+      "turn_id": "sc_t04",
+      "first_visible_token_ms": 48.41,
+      "completion_ms": 408.23,
+      "chunks": 34
+    },
+    {
+      "turn_id": "sc_t05",
+      "first_visible_token_ms": 50.82,
+      "completion_ms": 798.89,
+      "chunks": 77
+    }
+  ]
+}

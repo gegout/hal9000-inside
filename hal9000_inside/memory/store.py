@@ -310,6 +310,19 @@ class MemoryStore:
                 updated_at TEXT NOT NULL
             )
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS experiences (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                utterance TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                lang TEXT DEFAULT 'en',
+                reasoning_labels_json TEXT NOT NULL,
+                memory_labels_json TEXT NOT NULL,
+                source_memory_ids_json TEXT NOT NULL,
+                outcome_score REAL DEFAULT 1.0
+            )
+        """)
 
     def _migrate_sqlite_v1_to_v2(self, cursor: sqlite3.Cursor):
         """Migrate memories table from schema v1 to v2 if necessary."""
@@ -1217,6 +1230,7 @@ class MemoryStore:
             conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (memory_id,))
             conn.execute("DELETE FROM memory_relations WHERE src_id = ? OR dst_id = ?", (memory_id, memory_id))
             conn.execute("DELETE FROM memory_index_outbox WHERE memory_id = ?", (memory_id,))
+            conn.execute("DELETE FROM experiences WHERE source_memory_ids_json LIKE ?", (f"%{memory_id}%",))
             conn.commit()
 
         from qdrant_client.models import PointIdsList
@@ -1425,6 +1439,69 @@ class MemoryStore:
                 ))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [item for _, item in scored[:max(1, int(limit))]]
+
+    def record_experience(
+        self,
+        utterance: str,
+        intent: str,
+        reasoning_labels: List[str],
+        memory_labels: List[str],
+        *,
+        lang: str = "en",
+        source_memory_ids: Optional[List[str]] = None,
+        outcome_score: float = 1.0,
+    ) -> str:
+        """Record a structured training experience linked to any contributing memory IDs."""
+        exp_id = str(uuid.uuid4())
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                """
+                INSERT INTO experiences (
+                    id, created_at, utterance, intent, lang,
+                    reasoning_labels_json, memory_labels_json, source_memory_ids_json, outcome_score
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    exp_id,
+                    now_iso,
+                    utterance,
+                    intent,
+                    lang,
+                    json.dumps(reasoning_labels),
+                    json.dumps(memory_labels),
+                    json.dumps(list(source_memory_ids or [])),
+                    float(outcome_score),
+                ),
+            )
+            conn.commit()
+        return exp_id
+
+    def list_experiences(self, limit: int = 500) -> List[Dict[str, Any]]:
+        """List stored structured experiences for bounded sleep training."""
+        with self._connect_sqlite() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, utterance, intent, lang,
+                       reasoning_labels_json, memory_labels_json, source_memory_ids_json, outcome_score
+                FROM experiences ORDER BY created_at DESC LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [
+            {
+                "id": str(r[0]),
+                "created_at": str(r[1]),
+                "utterance": str(r[2]),
+                "intent": str(r[3]),
+                "lang": str(r[4]),
+                "reasoning_labels": json.loads(r[5]),
+                "memory_labels": json.loads(r[6]),
+                "source_memory_ids": json.loads(r[7]),
+                "outcome_score": float(r[8]),
+            }
+            for r in rows
+        ]
 
     def close(self):
         """Release underlying database and index resources."""

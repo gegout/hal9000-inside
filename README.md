@@ -2,7 +2,7 @@
 
 > *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-[![Version](https://img.shields.io/badge/version-0.9.0-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Version](https://img.shields.io/badge/version-0.10.0-crimson.svg)](https://github.com/cgegout/hal9000-inside)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
@@ -181,7 +181,7 @@ During idle **Sleep Mode**, the `SleepManager` periodically replays recent `epis
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.9.0_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.10.0_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record

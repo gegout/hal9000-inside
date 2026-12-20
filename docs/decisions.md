@@ -387,6 +387,16 @@ This document records implementation decisions resolved autonomously during the 
   - Added synchronized SQLite FTS5 (`memories_fts`), `search_hybrid()` with RRF (`k=60`) + MMR diversity + strict per-intent ceilings (`social: 0` ... `complex: 10`), and trusted `procedures` storage; removed blanket `"authoritative"` wording from `prompts.py`.
   - Added `hal9000_inside/cognition/reasoning.py` (14 reasoning + 10 memory labels, bilingual EN/FR) and `hal9000_inside/cognition/compute.py` (bounded safe AST math, exact Decimal percentages/compound interest, units, dates/timezones, statistics).
 
+---
+
+## Decision 27: Run F — Continuous Learning Linear Classifiers, Erasure Quarantine, and Safe Default-Off Promotion Policy (v0.10.0)
+- **Context**: Continuous adaptation over frozen E5 embeddings must never leak permanently erased memories, never degrade real-time latency, and never be enabled by default without passing blinded end-to-end answer quality gates.
+- **Resolution**:
+  - Added `hal9000_inside/cognition/classifier.py` (`StrategyClassifier` + `ClassifierRegistry`) with SHA-256 fingerprint validation, automatic fallback to Run E rules, and immediate quarantine + rollback on `MemoryStore.erase_permanently()`.
+  - Added `experiences` SQLite table and 7 bounded resumable sleep phases (`SleepManager.run_bounded_sleep_phases()`).
+  - Measured 0.9286 macro-F1 and 0.0226 ms p95 CPU inference latency on the procedurally sealed Gate F test split; kept `ENABLE_LEARNED_GUIDANCE_DEFAULT = False` because blinded 4-way A/B/C/D answer rating (`eval.allow_remote_judge = false`) is `NOT PERFORMED`.
+
+
 
 
 

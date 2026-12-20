@@ -36,6 +36,15 @@ from hal9000_inside.cognition.reasoning import (
     analyze_reasoning_and_memory,
 )
 from hal9000_inside.cognition.compute import ComputeResult, safe_eval_ast, try_local_compute
+from hal9000_inside.cognition.classifier import (
+    ALL_LABELS,
+    ENABLE_LEARNED_GUIDANCE_DEFAULT,
+    FEATURE_DIM,
+    ClassifierRegistry,
+    StrategyClassifier,
+    extract_feature_vector,
+    train_linear_classifier,
+)
 
 __all__ = [
     "AttentionTracker",
@@ -71,4 +80,11 @@ __all__ = [
     "ComputeResult",
     "safe_eval_ast",
     "try_local_compute",
+    "ALL_LABELS",
+    "ENABLE_LEARNED_GUIDANCE_DEFAULT",
+    "FEATURE_DIM",
+    "ClassifierRegistry",
+    "StrategyClassifier",
+    "extract_feature_vector",
+    "train_linear_classifier",
 ]
