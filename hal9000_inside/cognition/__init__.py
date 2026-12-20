@@ -28,6 +28,14 @@ from hal9000_inside.cognition.second_thought import (
     SecondThoughtPayload,
 )
 from hal9000_inside.cognition.sleep import SleepBudget, SleepManager, SleepSummary
+from hal9000_inside.cognition.reasoning import (
+    MEMORY_LABELS,
+    REASONING_LABELS,
+    MemoryContext,
+    ReasoningContext,
+    analyze_reasoning_and_memory,
+)
+from hal9000_inside.cognition.compute import ComputeResult, safe_eval_ast, try_local_compute
 
 __all__ = [
     "AttentionTracker",
@@ -55,4 +63,12 @@ __all__ = [
     "TurnDigestResult",
     "UserCorrection",
     "compress_to_token_budget",
+    "MEMORY_LABELS",
+    "REASONING_LABELS",
+    "MemoryContext",
+    "ReasoningContext",
+    "analyze_reasoning_and_memory",
+    "ComputeResult",
+    "safe_eval_ast",
+    "try_local_compute",
 ]

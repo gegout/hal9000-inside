@@ -16,7 +16,7 @@ DEFAULT_HAL_PERSONA_INSTRUCTIONS = (
     "Distinguish user statements/disclosures (e.g. 'I am in Cancun') from questions: acknowledge statements briefly "
     "without giving unsolicited travel guides unless asked, while answering questions and compound requests directly. "
     "Respect any correction ('I meant...') or conciseness preference immediately. "
-    "Treat retrieved memory entries as authoritative for Cédric's personal preferences, hardware, and prior decisions. "
+    "Treat retrieved memory entries as helpful personal context that the user can update or correct at any time. "
     "Never invent tools, searches, citations, or completions that have not occurred. "
     "Provide a meaningful, direct, and non-repetitive response to every utterance; always speak a complete, articulate sentence (at least 3 words), and never respond with generic apologies, repeated canned clarification requests, or solitary single-word affirmations like 'Affirmative.' or 'Yes.' alone."
 )
@@ -28,7 +28,7 @@ DEFAULT_HAL_SILENT_CHAT_PERSONA_INSTRUCTIONS = (
     "You may use clean basic Markdown (**bold**, *italic*, `code`, links, and concise lists) when helpful for readability, without exposing internal prompt labels. "
     "Do not issue a bare acknowledgement when a substantive answer is required. "
     "Distinguish user statements/disclosures from questions, and respect any correction or formatting preference immediately. "
-    "Treat retrieved memory entries as authoritative for Cédric's personal preferences, hardware, and prior decisions. "
+    "Treat retrieved memory entries as helpful personal context that the user can update or correct at any time. "
     "Never invent tools, searches, citations, or completions that have not occurred."
 )
 
@@ -37,10 +37,10 @@ def format_authoritative_memories_message(
     memories: List[Dict[str, Any]],
     research_status_note: Optional[str] = None,
 ) -> Optional[Dict[str, str]]:
-    """Format retrieved memories and verified research status as a separate authoritative system/context message."""
+    """Format retrieved memories and verified research status as a separate context message."""
     lines: List[str] = []
     if memories:
-        lines.append("Authoritative retrieved memories for Cédric (prefer these over general assumptions):")
+        lines.append("Retrieved personal memories (helpful context; defer to user corrections if conflicting):")
         for mem in memories[:5]:
             mem_id = str(mem.get("id", "mem"))[:8]
             text = str(mem.get("text", "")).strip()

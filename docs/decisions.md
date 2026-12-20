@@ -378,6 +378,16 @@ This document records implementation decisions resolved autonomously during the 
   - Bumped all version metadata to `0.9.0`, removed stale missing `snapcraft.yaml` parts while preserving `base: core24` and `confinement: strict`, and built verified Python wheel & sdist artifacts (`dist/hal9000_inside-0.9.0-py3-none-any.whl`).
   - Recorded an honest `BLOCKED` release verdict in `docs/reports/v090-final.md` solely for the two host-only operator checks (Snap build & physical acoustic loopback) while documenting all passing automated and real-model benchmark gates.
 
+---
+
+## Decision 26: Run E — FTS5+E5 RRF Hybrid Retrieval, Deterministic Reasoning Rules, and Bounded Local Computation (v0.10.0)
+- **Context**: Dense vector search alone misses exact identifiers and can crowd out diverse facts or inject irrelevant memories on social greetings; local small models benefit from deterministic arithmetic/unit/date computation and structured reasoning guidance.
+- **Resolution**:
+  - Froze `docs/eval/protocol.md` and `scripts/seal_eval_sets.py` in commit `ac513bc` before any E/F code changes.
+  - Added synchronized SQLite FTS5 (`memories_fts`), `search_hybrid()` with RRF (`k=60`) + MMR diversity + strict per-intent ceilings (`social: 0` ... `complex: 10`), and trusted `procedures` storage; removed blanket `"authoritative"` wording from `prompts.py`.
+  - Added `hal9000_inside/cognition/reasoning.py` (14 reasoning + 10 memory labels, bilingual EN/FR) and `hal9000_inside/cognition/compute.py` (bounded safe AST math, exact Decimal percentages/compound interest, units, dates/timezones, statistics).
+
+
 
 
 

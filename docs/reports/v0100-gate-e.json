@@ -1,0 +1,14 @@
+{
+  "protocol_version": "1.0",
+  "seal_mode": "procedural seal",
+  "metrics": {
+    "confirmed_recall": 1.0,
+    "corrected_recall": 1.0,
+    "forgotten_resurfacing": 0.0,
+    "bilingual_recall_at_5": 1.0,
+    "irrelevant_injection_rate": 0.0,
+    "computation_accuracy": 1.0,
+    "style_different_accuracy": 1.0
+  },
+  "gate_e_passed": true
+}

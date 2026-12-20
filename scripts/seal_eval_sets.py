@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List
 
-from hal9000_inside.defaults import default_data_dir
+from hal9000_inside.defaults import resolve_data_dir
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -231,7 +231,7 @@ def build_scenario_families() -> List[Dict[str, Any]]:
 
 
 def seal_eval_sets(data_dir: str | None = None) -> Dict[str, Any]:
-    root = Path(data_dir or default_data_dir()) / "eval" / "sealed"
+    root = Path(resolve_data_dir(data_dir)) / "eval" / "sealed"
     root.mkdir(parents=True, exist_ok=True)
 
     families = build_scenario_families()

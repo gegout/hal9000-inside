@@ -31,6 +31,17 @@ COLLECTION_NAME = "hal9000_memories"
 VECTOR_DIM = 384
 CURRENT_SCHEMA_VERSION = 2
 
+# Per-intent candidate ceilings for Run E hybrid retrieval
+INTENT_RETRIEVAL_CEILINGS: Dict[str, int] = {
+    "social": 0,
+    "general": 2,
+    "personal": 4,
+    "diagnosis": 6,
+    "decisions": 5,
+    "strategy": 8,
+    "complex": 10,
+}
+
 
 class MemoryStore:
     """Embedded conversational memory using local SQLite and local Qdrant (Schema v2)."""
@@ -278,6 +289,25 @@ class MemoryStore:
                 confidence REAL DEFAULT 1.0,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (src_id, rel_type, dst_id)
+            )
+        """)
+        cursor.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                mem_id UNINDEXED,
+                text,
+                category
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS procedures (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                trigger_keywords TEXT NOT NULL,
+                steps_json TEXT NOT NULL,
+                lang TEXT DEFAULT 'en',
+                trusted INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
         """)
 
@@ -678,6 +708,11 @@ class MemoryStore:
                 provenance, model_id, confidence, salience,
                 expires_at, episode_id, urls_json
             ))
+            conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (mem_id,))
+            conn.execute(
+                "INSERT INTO memories_fts (mem_id, text, category) VALUES (?, ?, ?)",
+                (mem_id, text, category),
+            )
             conn.commit()
 
         return mem_id
@@ -834,6 +869,14 @@ class MemoryStore:
             "source_urls": existing_meta.get("source_urls", []),
         }
 
+        with self._connect_sqlite() as conn:
+            conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (mem_id,))
+            conn.execute(
+                "INSERT INTO memories_fts (mem_id, text, category) VALUES (?, ?, ?)",
+                (mem_id, new_text, existing_meta.get("category", "fact")),
+            )
+            conn.commit()
+
         self.qdrant.upsert(
             collection_name=COLLECTION_NAME,
             points=[PointStruct(id=mem_id, vector=vec, payload=payload)],
@@ -851,6 +894,7 @@ class MemoryStore:
             if row:
                 old_text = row[0]
             conn.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
+            conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (mem_id,))
             conn.commit()
         self.qdrant.delete(
             collection_name=COLLECTION_NAME,
@@ -868,6 +912,7 @@ class MemoryStore:
         )
         with self._connect_sqlite() as conn:
             conn.execute("DELETE FROM memories")
+            conn.execute("DELETE FROM memories_fts")
             conn.execute("DELETE FROM turns")
             conn.execute("DELETE FROM episodes")
             conn.execute("DELETE FROM turn_telemetry")
@@ -1169,6 +1214,7 @@ class MemoryStore:
             if row:
                 old_text = str(row[0] or "")
             conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            conn.execute("DELETE FROM memories_fts WHERE mem_id = ?", (memory_id,))
             conn.execute("DELETE FROM memory_relations WHERE src_id = ? OR dst_id = ?", (memory_id, memory_id))
             conn.execute("DELETE FROM memory_index_outbox WHERE memory_id = ?", (memory_id,))
             conn.commit()
@@ -1186,6 +1232,199 @@ class MemoryStore:
             self._deleted_terms.add(old_text.strip().lower())
             self._notify_mutation("forget", memory_id, old_text, None)
         return {"erased": True, "memory_id": memory_id, "erased_text_present": bool(old_text)}
+
+    @staticmethod
+    def _fts5_safe_query(query: str) -> str:
+        import re as _re
+        tokens = [t for t in _re.findall(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_]+", query or "") if len(t) >= 2]
+        if not tokens:
+            return ""
+        # OR-join quoted tokens so FTS5 never throws syntax errors on punctuation
+        return " OR ".join(f'"{t}"' for t in tokens[:16])
+
+    def _search_fts5(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+        """Lexical BM25 search over active memories using SQLite FTS5."""
+        fts_q = self._fts5_safe_query(query)
+        if not fts_q:
+            return []
+        try:
+            with self._connect_sqlite() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT m.id, m.text, m.category, m.provenance, m.confidence, m.salience, m.access_count,
+                           bm25(memories_fts) AS rank_score
+                    FROM memories_fts
+                    JOIN memories m ON m.id = memories_fts.mem_id
+                    WHERE memories_fts MATCH ? AND m.is_active = 1
+                    ORDER BY rank_score ASC
+                    LIMIT ?
+                    """,
+                    (fts_q, max(1, int(limit))),
+                ).fetchall()
+                return [
+                    {
+                        "id": str(r[0]),
+                        "text": str(r[1] or ""),
+                        "category": str(r[2] or "fact"),
+                        "provenance": str(r[3] or "user"),
+                        "confidence": float(r[4] if r[4] is not None else 1.0),
+                        "salience": float(r[5] if r[5] is not None else 0.5),
+                        "access_count": int(r[6] or 0),
+                        "bm25": float(r[7] if r[7] is not None else 0.0),
+                    }
+                    for r in rows
+                ]
+        except Exception as exc:
+            logger.debug("FTS5 search skipped: %s", exc)
+            return []
+
+    @staticmethod
+    def _mmr_rerank(candidates: List[Dict[str, Any]], limit: int, mmr_lambda: float = 0.75) -> List[Dict[str, Any]]:
+        """Maximal Marginal Relevance (MMR) diversity reranking using lexical Jaccard overlap."""
+        if len(candidates) <= 1 or limit <= 0:
+            return candidates[:max(0, limit)]
+
+        import re as _re
+
+        def _toks(text: str) -> set:
+            return set(_re.findall(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_]+", (text or "").lower()))
+
+        token_sets = [_toks(c.get("text", "")) for c in candidates]
+        selected_idx: List[int] = []
+        remaining = list(range(len(candidates)))
+
+        while remaining and len(selected_idx) < limit:
+            best_i = remaining[0]
+            best_score = -1e9
+            for idx in remaining:
+                rel = float(candidates[idx].get("rrf_score", candidates[idx].get("score", 0.0)))
+                if not selected_idx:
+                    div_pen = 0.0
+                else:
+                    t_i = token_sets[idx]
+                    max_sim = 0.0
+                    for s_idx in selected_idx:
+                        t_s = token_sets[s_idx]
+                        union = len(t_i | t_s)
+                        sim = (len(t_i & t_s) / union) if union else 0.0
+                        if sim > max_sim:
+                            max_sim = sim
+                    div_pen = max_sim
+                mmr_score = mmr_lambda * rel - (1.0 - mmr_lambda) * div_pen
+                if mmr_score > best_score:
+                    best_score = mmr_score
+                    best_i = idx
+            selected_idx.append(best_i)
+            remaining.remove(best_i)
+
+        return [candidates[i] for i in selected_idx]
+
+    def search_hybrid(
+        self,
+        query: str,
+        intent: str = "general",
+        limit: Optional[int] = None,
+        score_threshold: float = 0.0,
+        filter_category: Optional[str] = None,
+        query_vector: Optional[List[float]] = None,
+        rrf_k: int = 60,
+        mmr_lambda: float = 0.75,
+    ) -> List[Dict[str, Any]]:
+        """Hybrid SQLite FTS5 + Qdrant E5 retrieval fused with Reciprocal Rank Fusion (RRF),
+        MMR diversity reranking, and strict per-intent candidate ceilings."""
+        intent_key = (intent or "general").strip().lower()
+        ceiling = INTENT_RETRIEVAL_CEILINGS.get(intent_key, 4)
+        effective_limit = ceiling if limit is None else min(int(limit), ceiling)
+        if effective_limit <= 0:
+            return []
+
+        fetch_k = max(effective_limit * 3, 10)
+        vec_hits = self.search(
+            query,
+            limit=fetch_k,
+            score_threshold=score_threshold,
+            filter_category=filter_category,
+            query_vector=query_vector,
+        )
+        fts_hits = self._search_fts5(query, limit=fetch_k)
+        if filter_category:
+            fts_hits = [h for h in fts_hits if h.get("category") == filter_category]
+
+        fused: Dict[str, Dict[str, Any]] = {}
+        for rank, h in enumerate(vec_hits, start=1):
+            mid = h["id"]
+            entry = dict(h)
+            entry["rrf_score"] = 1.0 / (rrf_k + rank)
+            entry["sources"] = ["e5"]
+            fused[mid] = entry
+
+        for rank, h in enumerate(fts_hits, start=1):
+            mid = h["id"]
+            contrib = 1.0 / (rrf_k + rank)
+            if mid in fused:
+                fused[mid]["rrf_score"] += contrib
+                fused[mid]["sources"].append("fts5")
+            else:
+                entry = dict(h)
+                entry["score"] = contrib
+                entry["rrf_score"] = contrib
+                entry["sources"] = ["fts5"]
+                fused[mid] = entry
+
+        ranked = sorted(fused.values(), key=lambda x: x["rrf_score"], reverse=True)
+        return self._mmr_rerank(ranked, limit=effective_limit, mmr_lambda=mmr_lambda)
+
+    def save_procedure(
+        self,
+        name: str,
+        trigger_keywords: List[str],
+        steps: List[str],
+        lang: str = "en",
+        trusted: bool = True,
+    ) -> str:
+        """Store a trusted reusable procedure in SQLite."""
+        proc_id = str(uuid.uuid4())
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        kw_str = ", ".join(k.strip().lower() for k in trigger_keywords if k.strip())
+        with self._connect_sqlite() as conn:
+            conn.execute(
+                """
+                INSERT INTO procedures (id, name, trigger_keywords, steps_json, lang, trusted, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (proc_id, name.strip(), kw_str, json.dumps(steps, ensure_ascii=False), lang, 1 if trusted else 0, now_iso, now_iso),
+            )
+            conn.commit()
+        return proc_id
+
+    def search_procedures(self, query: str, limit: int = 3) -> List[Dict[str, Any]]:
+        """Retrieve trusted procedures matching query keywords."""
+        import re as _re
+        q_tokens = set(_re.findall(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_]+", (query or "").lower()))
+        if not q_tokens:
+            return []
+        with self._connect_sqlite() as conn:
+            rows = conn.execute(
+                "SELECT id, name, trigger_keywords, steps_json, lang FROM procedures WHERE trusted = 1"
+            ).fetchall()
+        scored = []
+        for r in rows:
+            kw_tokens = set(_re.findall(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ_]+", f"{r[1]} {r[2]}".lower()))
+            overlap = len(q_tokens & kw_tokens)
+            if overlap > 0:
+                scored.append((
+                    overlap,
+                    {
+                        "id": str(r[0]),
+                        "name": str(r[1]),
+                        "trigger_keywords": str(r[2]),
+                        "steps": json.loads(r[3]),
+                        "lang": str(r[4] or "en"),
+                        "match_score": overlap,
+                    },
+                ))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [item for _, item in scored[:max(1, int(limit))]]
 
     def close(self):
         """Release underlying database and index resources."""
