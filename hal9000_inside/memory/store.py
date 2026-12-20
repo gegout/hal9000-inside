@@ -55,6 +55,8 @@ class MemoryStore:
         self._mutation_callbacks: List[Any] = []
         self._deleted_terms: set = set()
         self._superseded_terms: Dict[str, str] = {}
+        self._query_vec_cache: Dict[str, List[float]] = {}
+        self._wal_initialized: bool = False
         self._init_sqlite()
         self._init_qdrant()
 
@@ -73,9 +75,16 @@ class MemoryStore:
     @contextlib.contextmanager
     def _connect_sqlite(self) -> Generator[sqlite3.Connection, None, None]:
         """Open a SQLite connection with timeout and guaranteed close to prevent FD leaks."""
-        os.makedirs(self.data_dir, exist_ok=True, mode=0o700)
+        if not self._wal_initialized:
+            os.makedirs(self.data_dir, exist_ok=True, mode=0o700)
         conn = sqlite3.connect(self.sqlite_path, timeout=15.0)
-        conn.execute("PRAGMA journal_mode=WAL;")
+        if not self._wal_initialized:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            self._wal_initialized = True
+        else:
+            conn.execute("PRAGMA synchronous=NORMAL;")
         try:
             yield conn
         finally:
@@ -83,6 +92,18 @@ class MemoryStore:
                 conn.close()
             except Exception:
                 pass
+
+    def encode_query_cached(self, query: str) -> List[float]:
+        """Encode a query once and cache the normalized vector for reuse within the turn."""
+        key = (query or "").strip()
+        cached = self._query_vec_cache.get(key)
+        if cached is not None:
+            return cached
+        vec = self.embedder.encode_query(query)
+        if len(self._query_vec_cache) >= 32:
+            self._query_vec_cache.clear()
+        self._query_vec_cache[key] = vec
+        return vec
 
     def _init_sqlite(self):
         """Initialise SQLite tables and run migrations if needed."""
@@ -667,13 +688,14 @@ class MemoryStore:
         limit: int = 5,
         score_threshold: float = 0.5,
         filter_category: Optional[str] = None,
+        query_vector: Optional[List[float]] = None,
     ) -> List[Dict[str, Any]]:
         """Semantic retrieval using query embedding, weighted by salience and recency.
         
         Ranks by: cosine_similarity * (1.0 + salience_weight * salience + recency_weight * recency_factor).
         Increments access_count and updates last_accessed_at on hits.
         """
-        query_vec = self.embedder.encode_query(query)
+        query_vec = query_vector if query_vector is not None else self.encode_query_cached(query)
         results = self.qdrant.query_points(
             collection_name=COLLECTION_NAME,
             query=query_vec,
@@ -748,15 +770,15 @@ class MemoryStore:
         candidates.sort(key=lambda x: x["score"], reverse=True)
         top_hits = candidates[:limit]
 
-        # Update access stats for returned hits
+        # Update access stats for returned hits in a single batched statement
         if top_hits:
             hit_ids_to_update = [h["id"] for h in top_hits]
+            placeholders = ",".join("?" for _ in hit_ids_to_update)
             with self._connect_sqlite() as conn:
-                for hid in hit_ids_to_update:
-                    conn.execute(
-                        "UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
-                        (now_iso, hid),
-                    )
+                conn.execute(
+                    f"UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN ({placeholders})",
+                    [now_iso, *hit_ids_to_update],
+                )
                 conn.commit()
 
         return top_hits

@@ -361,6 +361,16 @@ This document records implementation decisions resolved autonomously during the 
   - Replaced hardcoded benchmark answers in `find_grounded_answer()` with general dialogue/memory quotation and parameterized `user_name` in `prompts.py`.
   - Extended `MemoryStore` with idempotent schema migrations (`memory_index_outbox`, `memory_relations`, SPO/validity/supersession columns), `repair_index_drift()`, and `erase_permanently()`.
 
+---
+
+## Decision 24: Run C — Assistant Modularization, Vectorized Biquad HPF, and SQLite/E5 Efficiency (v0.9.0)
+- **Context**: `assistant.py` had grown to 3,610 lines, `BiquadHighPass.process()` ran a pure-Python per-sample loop over 16 kHz audio, and `MemoryStore` re-ran `PRAGMA journal_mode=WAL` and `os.makedirs()` on every query.
+- **Resolution**:
+  - Extracted `hal9000_inside/turn_pipeline.py` and `hal9000_inside/ipc_handlers.py`, reducing `assistant.py` from 3,610 to 1,495 lines (-58.6%) with zero API breakage.
+  - Vectorized `BiquadHighPass.process()` via NumPy FIR + causal AR(2) impulse convolution (7.61x faster: 12.215 → 1.606 ms/audio-s; exact within 1 int16 LSB).
+  - Configured SQLite WAL/synchronous pragmas once on init, batched `access_count` updates, added `encode_query_cached()` + `query_vector` reuse, and expanded `_warmup_inference_engines()` to warm E5 and Piper TTS.
+
+
 
 
 

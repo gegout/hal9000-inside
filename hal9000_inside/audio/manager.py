@@ -13,12 +13,15 @@ TARGET_SAMPLE_RATE = 16000  # Parakeet STT input rate
 PIPER_SAMPLE_RATE = 22050   # Native Piper HAL 9000 output rate
 
 class BiquadHighPass:
-    """2nd-order Butterworth IIR high-pass filter with streaming state."""
+    """2nd-order Butterworth IIR high-pass filter with vectorized streaming state."""
+
+    _CHUNK_SIZE = 2048
+
     def __init__(self, cutoff_hz: float = 100.0, sample_rate: int = 16000):
         self.cutoff_hz = cutoff_hz
         self.sample_rate = sample_rate
         self.enabled = cutoff_hz > 0.0
-        
+
         if self.enabled:
             # Bilinear transform of analog 2nd-order Butterworth HPF
             w0 = math.tan(math.pi * cutoff_hz / sample_rate)
@@ -29,33 +32,73 @@ class BiquadHighPass:
             self.b2 = 1.0 / denom
             self.a1 = 2.0 * (w0 * w0 - 1.0) / denom
             self.a2 = (1.0 - k + w0 * w0) / denom
+            # Precompute causal AR(2) unit impulse response h[n] for exact vectorized filtering:
+            # y[n] + a1*y[n-1] + a2*y[n-2] = v[n]
+            h = np.zeros(self._CHUNK_SIZE, dtype=np.float64)
+            h[0] = 1.0
+            if self._CHUNK_SIZE > 1:
+                h[1] = -self.a1
+            a1, a2 = self.a1, self.a2
+            for idx in range(2, self._CHUNK_SIZE):
+                h[idx] = -a1 * h[idx - 1] - a2 * h[idx - 2]
+            self._ar_impulse = h
         else:
             self.b0 = 1.0
             self.b1 = self.b2 = self.a1 = self.a2 = 0.0
+            self._ar_impulse = np.ones(1, dtype=np.float64)
 
         self.x1 = self.x2 = self.y1 = self.y2 = 0.0
 
     def process(self, frame_bytes: bytes) -> bytes:
-        """Filter 16-bit mono PCM bytes while updating filter state continuously."""
+        """Filter 16-bit mono PCM bytes using vectorized NumPy convolution while preserving exact streaming state."""
         if not self.enabled or not frame_bytes:
             return frame_bytes
 
         samples = np.frombuffer(frame_bytes, dtype=np.int16).astype(np.float64)
-        if len(samples) == 0:
+        n_total = len(samples)
+        if n_total == 0:
             return frame_bytes
 
-        out = np.empty_like(samples)
         b0, b1, b2, a1, a2 = self.b0, self.b1, self.b2, self.a1, self.a2
         x1, x2, y1, y2 = self.x1, self.x2, self.y1, self.y2
 
-        for i in range(len(samples)):
-            x0 = samples[i]
-            y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-            x2, x1 = x1, x0
-            y2, y1 = y1, y0
-            out[i] = y0
+        # Vectorized FIR stage: v[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2]
+        padded_x = np.empty(n_total + 2, dtype=np.float64)
+        padded_x[0] = x2
+        padded_x[1] = x1
+        padded_x[2:] = samples
+        v = b0 * padded_x[2:] + b1 * padded_x[1:-1] + b2 * padded_x[:-2]
 
-        self.x1, self.x2, self.y1, self.y2 = x1, x2, y1, y2
+        # Exact vectorized AR(2) stage in blocks of _CHUNK_SIZE via impulse convolution
+        out = np.empty(n_total, dtype=np.float64)
+        h = self._ar_impulse
+        chunk_size = self._CHUNK_SIZE
+        pos = 0
+        while pos < n_total:
+            end = min(pos + chunk_size, n_total)
+            seg_len = end - pos
+            v_seg = v[pos:end].copy()
+            v_seg[0] -= a1 * y1 + a2 * y2
+            if seg_len >= 2:
+                v_seg[1] -= a2 * y1
+            y_seg = np.convolve(v_seg, h[:seg_len])[:seg_len]
+            out[pos:end] = y_seg
+            if seg_len >= 2:
+                y2 = float(y_seg[-2])
+                y1 = float(y_seg[-1])
+            else:
+                y2 = y1
+                y1 = float(y_seg[-1])
+            pos = end
+
+        if n_total >= 2:
+            self.x2 = float(samples[-2])
+            self.x1 = float(samples[-1])
+        else:
+            self.x2 = x1
+            self.x1 = float(samples[-1])
+        self.y1, self.y2 = y1, y2
+
         out_clipped = np.clip(out, -32768, 32767).astype(np.int16)
         return out_clipped.tobytes()
 
