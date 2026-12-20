@@ -20,9 +20,10 @@
    - `scripts/rate_gate_f_blind.py` (randomized blind 4-way A/B/C/D rater)
 4. **v0.10.0 Version Bump & Packaging (`uv build`)**
    - Updated version to `0.10.0` across `pyproject.toml`, `setup.py`, `snapcraft.yaml`, `hal9000_inside/__init__.py`, `README.md`, and `docs/GNOME_TOP_BAR_INTEGRATION.md`.
-   - Built verified Python artifacts:
+   - Built verified Python & Snap artifacts:
      - `dist/hal9000_inside-0.10.0-py3-none-any.whl` — SHA256 `5a4ec283eae12b2cfc506779865d84ab2be664569f171ebb776f49994c05f74f`
      - `dist/hal9000_inside-0.10.0.tar.gz` — SHA256 `e849e86eb61f5491e21990c1a7cd1610568a33b85b77b284a013edefac31b103`
+     - `hal9000-inside_0.10.0_amd64.snap` (253 MB, `core24`, strict confinement, built via `/snap/bin/snapcraft pack --use-lxd` in 19m2s) — SHA256 `bdd589ac7bb3b50e1f90d96dde1a3151a5ea0d8489a9d1f2a17257afeac2d987`
 
 ## Sealed Gate F Evaluation (`docs/reports/v0100-gate-f.json`, `procedural seal`)
 

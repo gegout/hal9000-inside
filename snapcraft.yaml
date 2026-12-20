@@ -11,9 +11,12 @@ description: |
 grade: stable
 confinement: strict
 
+platforms:
+  amd64:
+
 apps:
   hal9000-inside:
-    command: bin/hal9000-inside-wrapper
+    command: bin/hal9000-inside
     plugs:
       - audio-playback
       - audio-record
@@ -42,7 +45,7 @@ parts:
     source: .
     stage-packages:
       - alsa-utils
-      - libasound2
+      - libasound2t64
       - libvulkan1
       - libgomp1
     python-packages:
@@ -60,6 +63,6 @@ parts:
       - selectolax<1.0.0
   models:
     plugin: dump
-    source: models/
+    source: models/hal9000
     organize:
-      hal9000: models/hal9000
+      '*': models/hal9000/
