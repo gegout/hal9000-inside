@@ -401,7 +401,7 @@ class SettingsView(Gtk.Box):
         group.add(play_row)
 
         # VAD Silence Endpoint Delay (ms)
-        vad_silence_ms = self._effective_config.get("engine", {}).get("audio", {}).get("vad_min_silence_duration_ms", 1100)
+        vad_silence_ms = self._effective_config.get("engine", {}).get("audio", {}).get("vad_min_silence_duration_ms", 750)
         vad_row = Adw.EntryRow()
         vad_row.set_title("Silence Endpoint Delay (ms)")
         vad_row.set_text(str(vad_silence_ms))
