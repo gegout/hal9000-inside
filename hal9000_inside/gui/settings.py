@@ -541,7 +541,7 @@ class SettingsView(Gtk.Box):
         check_btn.connect("clicked", _on_check)
         btn_row.add_suffix(check_btn)
         group.add(btn_row)
-        self.prefs_page.add(group)
+        self.pref_page.add(group)
 
     def _build_web_search_group(self) -> None:
         import asyncio
