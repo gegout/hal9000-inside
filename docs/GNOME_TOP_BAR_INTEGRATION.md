@@ -33,7 +33,7 @@ Permanent top-bar access and live telemetry for HAL 9000 on Ubuntu 26.04 Wayland
 
 ```bash
 gnome-extensions install --force dist/hal900@canonical.com-0.10.0.shell-extension.zip
-gnome-extensions enable hal9000@canonical.com
+gnome-extensions enable hal9000@hal9000.mail
 ```
 
 ### Option B — Install / Update / Remove via helper script

@@ -39,7 +39,7 @@
   - Built-in stdio MCP server (`hal9000-inside mcp`) exposing memory and research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
   - Queries **Wikipedia**, **Wikidata**, **arXiv**, and **Stack Exchange** with multi-page search (top 5 by default, expandable on demand), SQLite caching, and deterministic research failure tracking (`TaskLedger`).
 - 🖥️ **Desktop Integration (GTK4/Libadwaita GUI + GNOME Shell Top-Bar Extension)**
-  - Native GNOME top-bar indicator (`gnome-extension/hal9000@canonical.com`) with live 5-bar mic VU meter, health status dot, and quick controls (**Silent Chat**, **Enabled**, **Speaker**, **Microphone**, **Sleep**, **Health details**, **Settings**).
+  - Native GNOME top-bar indicator (`gnome-extension/hal9000@hal9000.mail`) with live 5-bar mic VU meter, health status dot, and quick controls (**Silent Chat**, **Enabled**, **Speaker**, **Microphone**, **Sleep**, **Health details**, **Settings**).
   - Communicates over dual Unix domain sockets: main control socket (`hal9000.sock`) and telemetry-only panel socket (`hal9000-panel.sock`, which never transmits dialogue, chat text, or credentials).
 - 🔊 **Authentic HAL 9000 Voice (Piper ONNX TTS)**
   - Bundled custom `hal.onnx` voice model (22,050 Hz) with direct PCM streaming synthesis and hardware sample-rate adaptation.
@@ -371,7 +371,7 @@ hal9000-inside/
 │   ├── web_search/               # Pluggable Web Search (Tavily primary, SearXNG fallback, Gemini Grounding slot)
 │   └── wikipedia/                # MediaWiki + 4-adapter Knowledge Client (Wikipedia, Wikidata, arXiv, StackExchange)
 ├── gnome-extension/
-│   └── hal9000@canonical.com/    # Native GNOME Shell top-bar indicator & quick-control menu
+│   └── hal9000@hal9000.mail/    # Native GNOME Shell top-bar indicator & quick-control menu
 ├── scripts/
 │   └── install-gnome-extension.sh# Host installer/updater for the GNOME Shell extension
 ├── models/

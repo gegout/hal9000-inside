@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-EXTENSION_UUID = "hal9000@canonical.com"
+EXTENSION_UUID = "hal9000@hal9000.mail"
 AUTOSTART_FILENAME = "hal9000-inside.desktop"
 
 

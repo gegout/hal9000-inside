@@ -299,9 +299,9 @@ async def test_panel_ipc_privacy_and_state_matrix(tmp_path: Path):
 
 
 def test_gnome_extension_bundle_integrity():
-    ext_dir = Path(__file__).resolve().parent.parent / "gnome-extension" / "hal9000@canonical.com"
+    ext_dir = Path(__file__).resolve().parent.parent / "gnome-extension" / "hal9000@hal9000.mail"
     meta = json.loads((ext_dir / "metadata.json").read_text(encoding="utf-8"))
-    assert meta["uuid"] == "hal9000@canonical.com"
+    assert meta["uuid"] == "hal9000@hal9000.mail"
     assert "50" in meta["shell-version"]
 
     js_src = (ext_dir / "extension.js").read_text(encoding="utf-8")

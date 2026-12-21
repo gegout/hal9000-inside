@@ -1,21 +1,6 @@
 """Pluggable Web Search subsystem for HAL 9000 Inside (Tavily primary, SearXNG fallback, extensible registry)."""
 
 from .models import ProviderHealth, WebSearchProvider, WebSearchResponse, WebSearchResult
-from .providers import (
-    GEMINI_GROUNDING_BASE_URL,
-    PROVIDER_REGISTRY,
-    TAVILY_SEARCH_URL,
-    GeminiGroundingSearchProvider,
-    SearXNGSearchProvider,
-    TavilySearchProvider,
-    register_provider,
-)
-from .router import (
-    DEFAULT_PROVIDER_PRIORITY,
-    WebSearchRouter,
-    build_web_search_router,
-    sanitize_search_query,
-)
 from .secrets import (
     SECRETS_PATH,
     load_searxng_url,
@@ -23,6 +8,25 @@ from .secrets import (
     redact_key,
     save_provider_api_key,
 )
+
+try:
+    from .providers import (
+        GEMINI_GROUNDING_BASE_URL,
+        PROVIDER_REGISTRY,
+        TAVILY_SEARCH_URL,
+        GeminiGroundingSearchProvider,
+        SearXNGSearchProvider,
+        TavilySearchProvider,
+        register_provider,
+    )
+    from .router import (
+        DEFAULT_PROVIDER_PRIORITY,
+        WebSearchRouter,
+        build_web_search_router,
+        sanitize_search_query,
+    )
+except ModuleNotFoundError:
+    DEFAULT_PROVIDER_PRIORITY = ("tavily", "searxng", "gemini_grounding")  # type: ignore[assignment]
 
 __all__ = [
     "DEFAULT_PROVIDER_PRIORITY",

@@ -1,6 +1,6 @@
 name: hal9000-inside
 base: core24
-version: '0.11.6'
+version: '0.11.7'
 summary: HAL 9000 voice assistant for Ubuntu
 description: |
   HAL 9000 Inside is a strict-confined Ubuntu voice assistant connecting to any
@@ -44,6 +44,7 @@ plugs:
       - $HOME/.openrouter.config
     write:
       - $HOME/.hal9000-inside
+      - $HOME/.local/share/gnome-shell/extensions/hal9000@hal9000.mail
 
 parts:
   hal9000-inside:
@@ -75,6 +76,11 @@ parts:
     source: models/hal9000
     organize:
       '*': models/hal9000/
+  gnome-extension:
+    plugin: dump
+    source: gnome-extension/hal9000@hal9000.mail
+    organize:
+      '*': share/gnome-shell/extensions/hal9000@hal9000.mail/
   alsa-config:
     plugin: nil
     override-build: |

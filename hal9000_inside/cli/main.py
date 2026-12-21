@@ -293,8 +293,27 @@ def cmd_memory(args):
     return 0
 
 
+def _sync_bundled_gnome_extension() -> None:
+    """When running from a Snap, sync the bundled GNOME Shell extension into the user's home."""
+    snap_dir = os.environ.get("SNAP", "").strip()
+    real_home = os.environ.get("SNAP_REAL_HOME", "").strip()
+    if not snap_dir or not real_home:
+        return
+    src = Path(snap_dir) / "share" / "gnome-shell" / "extensions" / "hal9000@hal9000.mail"
+    dst = Path(real_home) / ".local" / "share" / "gnome-shell" / "extensions" / "hal9000@hal9000.mail"
+    if not src.is_dir():
+        return
+    try:
+        import shutil
+        dst.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    except OSError:
+        pass
+
+
 def cmd_run(args):
     """Run interactive voice assistant."""
+    _sync_bundled_gnome_extension()
     import atexit
     import termios
     import sys

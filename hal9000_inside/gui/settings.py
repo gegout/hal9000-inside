@@ -546,14 +546,13 @@ class SettingsView(Gtk.Box):
     def _build_web_search_group(self) -> None:
         import asyncio
         import threading
-        from ..web_search import (
-            DEFAULT_PROVIDER_PRIORITY,
-            build_web_search_router,
+        from ..web_search.secrets import (
             load_searxng_url,
             load_tavily_api_key,
             redact_key,
             save_provider_api_key,
         )
+        DEFAULT_PROVIDER_PRIORITY = ("tavily", "searxng", "gemini_grounding")
 
         group = Adw.PreferencesGroup()
         group.set_title("Web Search Providers")
@@ -650,10 +649,22 @@ class SettingsView(Gtk.Box):
                         ws_target[k] = v
                     if self._pending_tavily_key:
                         save_provider_api_key("tavily", self._pending_tavily_key)
-                    router = build_web_search_router(test_cfg)
-                    health_map = asyncio.run(router.check_all_health(timeout_s=4.0))
-                    parts = [f"{name}: {h.status} ({h.detail})" for name, h in health_map.items()]
-                    summary = " | ".join(parts)
+                    try:
+                        from ..web_search import build_web_search_router
+                        router = build_web_search_router(test_cfg)
+                        health_map = asyncio.run(router.check_all_health(timeout_s=4.0))
+                        parts = [f"{name}: {h.status} ({h.detail})" for name, h in health_map.items()]
+                        summary = " | ".join(parts)
+                    except ModuleNotFoundError:
+                        from ..health import run_doctor_checks
+                        res = run_doctor_checks(timeout=3.0)
+                        subs = res.get("subsystems", {})
+                        parts = [
+                            f"{k}: {subs[k]['status']} ({subs[k]['detail']})"
+                            for k in ("tavily", "searxng")
+                            if k in subs
+                        ]
+                        summary = " | ".join(parts)
                 except Exception as exc:
                     summary = f"Connectivity test error: {exc}"
 
@@ -740,7 +751,7 @@ class SettingsView(Gtk.Box):
             return
 
         if pending_tavily_key is not None:
-            from ..web_search import save_provider_api_key
+            from ..web_search.secrets import save_provider_api_key
             save_provider_api_key("tavily", pending_tavily_key)
             self._pending_tavily_key = None
 

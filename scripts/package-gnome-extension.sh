@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-UUID="hal9000@canonical.com"
+UUID="hal9000@hal9000.mail"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SRC_DIR="${REPO_ROOT}/gnome-extension/${UUID}"
