@@ -1239,6 +1239,9 @@ class Hal9000Assistant:
     async def _speak_second_thought_followup(self, turn_seq: int, spoken_text: str, payload: Any) -> bool:
         """Speak an asynchronous second-thought correction when enabled, turn is current, and boundary is safe."""
         if not self.second_thought_spoken_followups:
+            clean_note = (spoken_text or "").strip()
+            if clean_note:
+                self._pending_second_thought_learning = clean_note[:280]
             return False
         if self.is_sleeping or self._cancel_current or turn_seq != self._turn_sequence:
             return False
@@ -1281,6 +1284,9 @@ class Hal9000Assistant:
         ``remote_context`` so HAL can mention what it learned naturally on the next turn.
         """
         if not self.second_thought_spoken_followups:
+            clean_note = (spoken_text or "").strip()
+            if clean_note:
+                self._pending_second_thought_learning = clean_note[:280]
             return False
         if self.is_sleeping:
             return False

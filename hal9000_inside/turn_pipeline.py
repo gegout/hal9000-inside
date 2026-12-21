@@ -1169,6 +1169,15 @@ async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[
             if "cognition" in connected_mcp:
                 mcp_line += " (Cognition provides Canonical world-model investigations.)"
             persona_state_text = f"{persona_state_text}\n{mcp_line}" if persona_state_text else mcp_line
+        pending_learning = getattr(self, "_pending_second_thought_learning", None)
+        if pending_learning:
+            self._pending_second_thought_learning = None
+            st_cue = (
+                "Learned from a previous Second Thought search "
+                "(mention briefly and naturally ONLY if it makes sense for the user's current turn; otherwise ignore): "
+                f"{pending_learning}"
+            )
+            research_note = f"{research_note}\n{st_cue}" if research_note else st_cue
         messages = build_conversation_messages(
             remote_context=self.context_manager.remote_context,
             local_context=self.context_manager.local_context,

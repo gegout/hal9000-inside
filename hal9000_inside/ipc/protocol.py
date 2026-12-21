@@ -65,6 +65,13 @@ def get_default_ipc_socket_path() -> Path:
     xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
     if xdg_runtime and os.path.exists(xdg_runtime):
         base_dir = Path(xdg_runtime) / "hal9000"
+        host_sock = base_dir / "hal9000.sock"
+        # When running on the host (e.g. F9 stop-speaking hotkey or GTK4 GUI),
+        # automatically target the strict Snap's IPC socket if the host socket is absent.
+        if not os.environ.get("SNAP") and not host_sock.exists():
+            snap_sock = Path(xdg_runtime) / "snap.hal9000-inside" / "hal9000" / "hal9000.sock"
+            if snap_sock.exists():
+                return snap_sock
     else:
         # Fallback to user data dir
         user_data = os.environ.get("SNAP_USER_DATA", os.path.expanduser("~/.local/share"))
