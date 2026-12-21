@@ -68,8 +68,11 @@ SHELL_WRAPPER_BINARIES = frozenset({"sh", "bash", "zsh", "dash", "fish", "cmd", 
 
 
 def get_default_mcp_registry_path() -> Path:
-    base = Path(os.environ.get("HAL9000_CONFIG_DIR", os.path.expanduser("~/.hal9000-inside")))
-    return base / "mcp_servers.json"
+    env_dir = os.environ.get("HAL9000_CONFIG_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir) / "mcp_servers.json"
+    from hal9000_inside.config import CONFIG_DIR
+    return Path(CONFIG_DIR) / "mcp_servers.json"
 
 
 def mask_secret(value: str) -> str:

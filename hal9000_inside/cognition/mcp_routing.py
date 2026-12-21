@@ -354,6 +354,13 @@ def handle_mcp_routing_command(
     if m:
         raw_terms = m.group("terms") or m.group("terms2") or ""
         raw_dst = m.group("dst") or m.group("dst2") or ""
+        # Never hijack general memory-forgetting utterances ("delete X from memory")
+        # unless the user explicitly mentions MCP / routing / server.
+        if (
+            raw_dst.strip().lower() in ("memory", "your memory", "my memory", "hal memory")
+            and not re.search(r"\b(?:mcp|routing|server)\b", clean, re.IGNORECASE)
+        ):
+            return None
         terms = _split_terms_phrase(raw_terms)
         dst = _resolve_target_server(raw_dst, available_servers)
         if dst and terms:

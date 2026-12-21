@@ -17,7 +17,21 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib  # Fallback for Python < 3.11 if needed
 
-CONFIG_DIR = os.path.expanduser("~/.hal9000-inside")
+def _resolve_config_dir() -> str:
+    """Resolve ~/.hal9000-inside, preferring SNAP_REAL_HOME inside a Snap when accessible."""
+    real_home = os.environ.get("SNAP_REAL_HOME", "").strip()
+    if real_home:
+        candidate = os.path.join(real_home, ".hal9000-inside")
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            if os.path.isdir(candidate) and os.access(candidate, os.R_OK):
+                return candidate
+        except OSError:
+            pass
+    return os.path.expanduser("~/.hal9000-inside")
+
+
+CONFIG_DIR = _resolve_config_dir()
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.toml")
 
 DEFAULT_CONFIG_TOML = """# ==============================================================================
@@ -158,6 +172,14 @@ cache_ttl_seconds = 604800        # Fresh SQLite cache TTL in seconds (7 days)
 stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 days)
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
+wikipedia_enabled = true
+wikipedia_endpoint = "https://en.wikipedia.org/w/api.php"
+wikidata_enabled = true
+wikidata_endpoint = "https://www.wikidata.org/w/api.php"
+arxiv_enabled = true
+arxiv_endpoint = "https://export.arxiv.org/api/query"
+stackexchange_enabled = true
+stackexchange_endpoint = "https://api.stackexchange.com/2.3/info?site=stackoverflow"
 
 # Sublayer 4.7: Pluggable Web Search (Tavily Primary, Self-Hosted SearXNG Fallback, Gemini Grounding Slot)
 [engine.web_search]

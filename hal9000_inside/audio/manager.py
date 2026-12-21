@@ -673,7 +673,7 @@ class WavFileSource(AudioSource):
 
 
 def list_audio_devices():
-    """List available capture and playback devices via arecord / aplay."""
+    """List available capture and playback devices via ALSA (arecord/aplay) with PulseAudio/PipeWire (pactl) fallback."""
     import subprocess
     captures = []
     playbacks = []
@@ -691,4 +691,24 @@ def list_audio_devices():
                 playbacks.append(line.strip())
     except Exception:
         pass
+    # In strict Snap confinement / PipeWire, /dev/snd is hidden from arecord -l / aplay -l;
+    # fall back to pactl (PulseAudio/PipeWire) so real capture/playback devices are reported.
+    if not captures:
+        try:
+            out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, stderr=subprocess.DEVNULL)
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2 and ".monitor" not in parts[1]:
+                    captures.append(f"pulse: {parts[1]}")
+        except Exception:
+            pass
+    if not playbacks:
+        try:
+            out = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True, stderr=subprocess.DEVNULL)
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    playbacks.append(f"pulse: {parts[1]}")
+        except Exception:
+            pass
     return captures, playbacks

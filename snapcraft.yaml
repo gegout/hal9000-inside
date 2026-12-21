@@ -1,6 +1,6 @@
 name: hal9000-inside
 base: core24
-version: '0.11.0'
+version: '0.11.6'
 summary: HAL 9000 voice assistant for Ubuntu
 description: |
   HAL 9000 Inside is a strict-confined Ubuntu voice assistant connecting to any
@@ -32,12 +32,18 @@ apps:
     environment:
       PYTHONPATH: $SNAP/lib/python3.12/site-packages:$SNAP/usr/lib/python3/dist-packages
       SNAP_USER_COMMON: $SNAP_USER_COMMON
+      ALSA_PLUGIN_DIR: $SNAP/usr/lib/x86_64-linux-gnu/alsa-lib
+      ALSA_CONFIG_PATH: $SNAP/etc/asound.conf
+      LD_LIBRARY_PATH: $SNAP/usr/lib/x86_64-linux-gnu/pulseaudio:$LD_LIBRARY_PATH
+      PULSE_SERVER: unix:/run/user/$SNAP_UID/pulse/native
 
 plugs:
   personal-files:
     interface: personal-files
     read:
       - $HOME/.openrouter.config
+    write:
+      - $HOME/.hal9000-inside
 
 parts:
   hal9000-inside:
@@ -46,12 +52,15 @@ parts:
     stage-packages:
       - alsa-utils
       - libasound2t64
+      - libasound2-plugins
+      - libportaudio2
+      - pulseaudio-utils
       - libvulkan1
       - libgomp1
     python-packages:
       - piper-tts
       - onnxruntime
-      - tokenizers
+      - tokenizers<1.0.0
       - numpy
       - websockets
       - sounddevice
@@ -66,3 +75,21 @@ parts:
     source: models/hal9000
     organize:
       '*': models/hal9000/
+  alsa-config:
+    plugin: nil
+    override-build: |
+      mkdir -p "$CRAFT_PART_INSTALL/etc"
+      cat <<'EOF' > "$CRAFT_PART_INSTALL/etc/asound.conf"
+      pcm.pulse {
+          type pulse
+      }
+      ctl.pulse {
+          type pulse
+      }
+      pcm.!default {
+          type pulse
+      }
+      ctl.!default {
+          type pulse
+      }
+      EOF

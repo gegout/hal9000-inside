@@ -252,10 +252,79 @@ def run_doctor_checks(
             ws_status = "degraded"
             ws_detail = f"No live web search provider ready (Tavily key={'set' if tavily_key else 'missing'}, SearXNG={searx_url})"
 
+    # 3c. Individual built-in connection checks (Wikipedia, Wikidata, arXiv, Stack Exchange, Tavily, SearXNG)
+    k_cfg = cfg.get("engine", {}).get("knowledge", {})
+
+    def _probe_builtin(enabled: bool, url: str, expect_json: bool = True) -> Tuple[str, str]:
+        if local_only:
+            return "offline_intentional", "Local-only mode active"
+        if not enabled:
+            return "offline_intentional", "Disabled in config.toml"
+        if not url:
+            return "degraded", "Endpoint URL not configured"
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "HAL9000-Inside/0.11.6 (doctor health check)"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                code = resp.getcode()
+                if code == 200:
+                    return "healthy", f"Reachable ({url.split('?')[0]})"
+                return "degraded", f"HTTP {code} from {url.split('?')[0]}"
+        except Exception as exc:
+            return "degraded", f"Unreachable ({str(exc)[:60]})"
+
+    wp_ep = str(k_cfg.get("wikipedia_endpoint") or "https://en.wikipedia.org/w/api.php").strip()
+    wp_status, wp_detail = _probe_builtin(
+        bool(k_cfg.get("wikipedia_enabled", True)),
+        f"{wp_ep}?action=query&meta=siteinfo&format=json" if wp_ep else "",
+    )
+    wd_ep = str(k_cfg.get("wikidata_endpoint") or "https://www.wikidata.org/w/api.php").strip()
+    wd_status, wd_detail = _probe_builtin(
+        bool(k_cfg.get("wikidata_enabled", True)),
+        f"{wd_ep}?action=query&meta=siteinfo&format=json" if wd_ep else "",
+    )
+    ax_ep = str(k_cfg.get("arxiv_endpoint") or "https://export.arxiv.org/api/query").strip()
+    ax_status, ax_detail = _probe_builtin(
+        bool(k_cfg.get("arxiv_enabled", True)),
+        f"{ax_ep}?search_query=all:hal&max_results=1" if ax_ep else "",
+        expect_json=False,
+    )
+    se_ep = str(k_cfg.get("stackexchange_endpoint") or "https://api.stackexchange.com/2.3/info?site=stackoverflow").strip()
+    se_status, se_detail = _probe_builtin(
+        bool(k_cfg.get("stackexchange_enabled", True)),
+        se_ep,
+    )
+
+    if local_only:
+        tav_status, tav_detail = "offline_intentional", "Local-only mode active"
+        sx_status, sx_detail = "offline_intentional", "Local-only mode active"
+    else:
+        if not tavily_en:
+            tav_status, tav_detail = "offline_intentional", "Disabled in config.toml"
+        elif tavily_ok:
+            tav_status, tav_detail = "healthy", "API key configured & ready"
+        else:
+            tav_status, tav_detail = "degraded", "API key missing (set TAVILY_API_KEY)"
+
+        if not searx_en:
+            sx_status, sx_detail = "offline_intentional", "Disabled in config.toml"
+        elif searx_ok:
+            sx_status, sx_detail = "healthy", f"JSON API ready at {searx_url}"
+        else:
+            sx_status, sx_detail = "degraded", f"Unreachable at {searx_url}"
+
     subsystems = {
         "local_inference": {"status": local_status, "label": "Local model", "detail": local_detail, "model": local_model_id},
         "remote_inference": {"status": remote_status, "label": "Remote model", "detail": remote_detail, "model": remote_model_id},
         "cognition_mcp": {"status": cog_status, "label": "Cognition MCP", "detail": cog_detail},
+        "wikipedia": {"status": wp_status, "label": "Wikipedia", "detail": wp_detail},
+        "wikidata": {"status": wd_status, "label": "Wikidata", "detail": wd_detail},
+        "arxiv": {"status": ax_status, "label": "arXiv", "detail": ax_detail},
+        "stackexchange": {"status": se_status, "label": "Stack Exchange", "detail": se_detail},
+        "tavily": {"status": tav_status, "label": "Tavily", "detail": tav_detail},
+        "searxng": {"status": sx_status, "label": "SearXNG", "detail": sx_detail},
         "web_search": {"status": ws_status, "label": "Web search", "detail": ws_detail},
         "stt": {"status": stt_status, "label": "Speech-to-text", "detail": stt_detail},
         "tts": {"status": tts_status, "label": "Text-to-speech", "detail": tts_detail},

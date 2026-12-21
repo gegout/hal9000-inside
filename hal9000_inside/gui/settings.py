@@ -113,6 +113,7 @@ class SettingsView(Gtk.Box):
         self._build_dialogue_group()
         self._build_cognition_group()
         self._build_memory_group()
+        self._build_builtin_knowledge_group()
         self._build_web_search_group()
         self._build_research_group()
         self._build_interface_group()
@@ -464,6 +465,83 @@ class SettingsView(Gtk.Box):
         group.add(k_row)
 
         self.pref_page.add(group)
+
+    def _build_builtin_knowledge_group(self) -> None:
+        import threading
+        from ..health import run_doctor_checks
+
+        group = Adw.PreferencesGroup()
+        group.set_title("Built-in Knowledge and Search Connections")
+        group.set_description("Wikipedia, Wikidata, arXiv, Stack Exchange, Tavily, and SearXNG (checked by Doctor)")
+
+        k_cfg = self._effective_config.get("engine", {}).get("knowledge", {})
+
+        builtins = [
+            ("wikipedia", "Wikipedia", "wikipedia_enabled", "wikipedia_endpoint", "https://en.wikipedia.org/w/api.php"),
+            ("wikidata", "Wikidata", "wikidata_enabled", "wikidata_endpoint", "https://www.wikidata.org/w/api.php"),
+            ("arxiv", "arXiv", "arxiv_enabled", "arxiv_endpoint", "https://export.arxiv.org/api/query"),
+            ("stackexchange", "Stack Exchange", "stackexchange_enabled", "stackexchange_endpoint", "https://api.stackexchange.com/2.3/info?site=stackoverflow"),
+        ]
+
+        health_rows: Dict[str, Adw.ActionRow] = {}
+        for key, label, en_key, ep_key, default_ep in builtins:
+            sw = Adw.SwitchRow()
+            sw.set_title(f"Enable {label}")
+            sw.set_subtitle(str(k_cfg.get(ep_key) or default_ep))
+            sw.set_active(bool(k_cfg.get(en_key, True)))
+            sw.connect(
+                "notify::active",
+                lambda r, _p, ek=en_key: self._mark_dirty("engine.knowledge", ek, r.get_active()),
+            )
+            group.add(sw)
+
+        # Live Doctor health summary rows for all 6 built-in connections
+        for key, label in [
+            ("wikipedia", "Wikipedia"),
+            ("wikidata", "Wikidata"),
+            ("arxiv", "arXiv"),
+            ("stackexchange", "Stack Exchange"),
+            ("tavily", "Tavily"),
+            ("searxng", "SearXNG"),
+        ]:
+            row = Adw.ActionRow()
+            row.set_title(f"{label} Health")
+            row.set_subtitle("Click 'Check Connections Health' to run live Doctor probe")
+            group.add(row)
+            health_rows[key] = row
+
+        btn_row = Adw.ActionRow()
+        btn_row.set_title("Connection Health Check")
+        btn_row.set_subtitle("Runs Doctor probes for Wikipedia, Wikidata, arXiv, Stack Exchange, Tavily, and SearXNG")
+        check_btn = Gtk.Button(label="Check Connections Health")
+        check_btn.set_valign(Gtk.Align.CENTER)
+
+        def _on_check(_b: Gtk.Button) -> None:
+            check_btn.set_sensitive(False)
+            for r in health_rows.values():
+                r.set_subtitle("Checking…")
+
+            def _worker() -> None:
+                res = run_doctor_checks(timeout=3.0)
+                subs = res.get("subsystems", {})
+
+                def _apply() -> bool:
+                    for k, r in health_rows.items():
+                        info = subs.get(k, {})
+                        st = str(info.get("status") or "unknown").upper()
+                        det = str(info.get("detail") or "")
+                        r.set_subtitle(f"{st} — {det}")
+                    check_btn.set_sensitive(True)
+                    return False
+
+                GLib.idle_add(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        check_btn.connect("clicked", _on_check)
+        btn_row.add_suffix(check_btn)
+        group.add(btn_row)
+        self.prefs_page.add(group)
 
     def _build_web_search_group(self) -> None:
         import asyncio
