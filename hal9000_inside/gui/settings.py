@@ -772,11 +772,11 @@ class SettingsView(Gtk.Box):
             self._pending_tavily_key = None
 
         if self._unsaved_edits:
+            # Always persist atomically to ~/.hal9000-inside/config.toml, even if IPC is disconnected
+            from ..config import save_config_atomic
+            save_config_atomic(self._unsaved_edits)
             if self.send_cmd:
                 self.send_cmd(MessageType.CMD_APPLY_CONFIG, {"updates": self._unsaved_edits})
-            else:
-                from ..config import save_config_atomic
-                save_config_atomic(self._unsaved_edits)
 
         self._saved_config = load_config()
         self._effective_config = copy.deepcopy(self._saved_config)
