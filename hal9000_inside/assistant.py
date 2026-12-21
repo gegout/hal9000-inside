@@ -1233,7 +1233,14 @@ class Hal9000Assistant:
         spoken_text: str,
         payload: Any,
     ) -> bool:
-        """Deliver explicitly owed research/pending work (e.g. Cognition investigations) at a safe conversational boundary."""
+        """Deliver explicitly owed research/pending work at a safe boundary when spoken follow-ups are enabled.
+
+        When ``second_thought_spoken_followups`` is False, background research (Tavily, Wikipedia,
+        Cognition, etc.) never interrupts the user vocally; instead its summary stays in
+        ``remote_context`` so HAL can mention what it learned naturally on the next turn.
+        """
+        if not self.second_thought_spoken_followups:
+            return False
         if self.is_sleeping:
             return False
         task = self.task_ledger.get_task(task_id) if task_id else None
