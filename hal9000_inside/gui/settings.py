@@ -400,6 +400,14 @@ class SettingsView(Gtk.Box):
         play_row.connect("changed", lambda r: self._mark_dirty("cli", "playback_device", r.get_text().strip()))
         group.add(play_row)
 
+        # VAD Silence Endpoint Delay (ms)
+        vad_silence_ms = self._effective_config.get("engine", {}).get("audio", {}).get("vad_min_silence_duration_ms", 1100)
+        vad_row = Adw.EntryRow()
+        vad_row.set_title("Silence Endpoint Delay (ms)")
+        vad_row.set_text(str(vad_silence_ms))
+        vad_row.connect("changed", lambda r: self._on_int_edit(r, "engine.audio", "vad_min_silence_duration_ms"))
+        group.add(vad_row)
+
         self.pref_page.add(group)
 
     def _build_dialogue_group(self) -> None:
