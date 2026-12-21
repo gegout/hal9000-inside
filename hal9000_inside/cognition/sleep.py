@@ -494,6 +494,18 @@ class SleepManager:
                     if d not in self.past_dreams:
                         self.past_dreams.append(d)
                 self._save_past_dreams()
+                recent_five = [str(d).strip() for d in self.past_dreams[-5:] if str(d).strip()]
+                if recent_five and self.memory is not None and hasattr(self.memory, "remember"):
+                    try:
+                        dream_mem = "Recent dreams from my last sleep cycle: " + "; ".join(recent_five)
+                        self.memory.remember(
+                            dream_mem,
+                            category="reflection",
+                            source="sleep_dream",
+                            metadata={"kind": "recent_dreams", "count": len(recent_five)},
+                        )
+                    except Exception as _dream_exc:
+                        logger.debug(f"Could not persist recent dreams into memory: {_dream_exc}")
 
             summary = SleepSummary(
                 duration_seconds=duration,

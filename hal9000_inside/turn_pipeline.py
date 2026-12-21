@@ -1169,6 +1169,13 @@ async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[
             if "cognition" in connected_mcp:
                 mcp_line += " (Cognition provides Canonical world-model investigations.)"
             persona_state_text = f"{persona_state_text}\n{mcp_line}" if persona_state_text else mcp_line
+        sleep_mgr = getattr(self, "sleep_manager", None)
+        past_dreams = getattr(sleep_mgr, "past_dreams", None) if sleep_mgr is not None else None
+        if past_dreams:
+            recent_dreams = [str(d).strip()[:120] for d in list(past_dreams)[-5:] if str(d).strip()]
+            if recent_dreams:
+                dreams_line = "Recent dreams from last sleep: " + "; ".join(recent_dreams) + "."
+                persona_state_text = f"{persona_state_text}\n{dreams_line}" if persona_state_text else dreams_line
         pending_learning = getattr(self, "_pending_second_thought_learning", None)
         if pending_learning:
             self._pending_second_thought_learning = None
