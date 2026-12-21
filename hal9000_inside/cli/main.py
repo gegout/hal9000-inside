@@ -695,6 +695,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat_parser = subparsers.add_parser("chat", help="Open Silent Chat or exit Silent Chat mode to restore voice")
     chat_parser.add_argument("--exit", dest="exit_silent", action="store_true", help="Explicitly exit Silent Chat mode and restore prior audio settings")
 
+    # stop-speaking hotkey/CLI parser
+    subparsers.add_parser("stop-speaking", help="Immediately stop HAL 9000 speaking so you can speak (bound to F9)")
+
     return parser
 
 
@@ -718,6 +721,37 @@ def main():
         sys.exit(cmd_runlocal(args))
     elif args.command == "gui":
         sys.exit(cmd_gui(args))
+    elif args.command == "stop-speaking":
+        import asyncio as _asyncio
+        from hal9000_inside.ipc.protocol import IpcMessage, MessageType, get_default_ipc_socket_path
+
+        async def _stop_speaking() -> int:
+            sock = get_default_ipc_socket_path()
+            if not sock.exists():
+                return 0
+            try:
+                r, w = await _asyncio.wait_for(_asyncio.open_unix_connection(str(sock)), timeout=1.5)
+                msg = IpcMessage(MessageType.CMD_STOP_SPEAKING, {})
+                w.write(msg.serialize())
+                await w.drain()
+                # Wait briefly for ACK matching our command id
+                for _ in range(8):
+                    try:
+                        raw = await _asyncio.wait_for(r.readline(), timeout=0.5)
+                    except _asyncio.TimeoutError:
+                        break
+                    if not raw:
+                        break
+                    parsed = IpcMessage.parse_line(raw)
+                    if parsed and parsed.type == MessageType.ACK and parsed.reply_to == msg.id:
+                        break
+                w.close()
+                await w.wait_closed()
+            except Exception:
+                return 0
+            return 0
+
+        sys.exit(_asyncio.run(_stop_speaking()))
     elif args.command == "chat":
         if getattr(args, "exit_silent", False):
             import asyncio as _asyncio, json as _json

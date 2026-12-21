@@ -27,6 +27,10 @@ from hal9000_inside.cognition import (
     BackgroundJob,
     PendingTurnAssessment,
 )
+from hal9000_inside.cognition.second_thought import (
+    SecondThoughtController,
+    _is_public_result_relevant,
+)
 from hal9000_inside.tts import (
     TurnCancellationScope,
     TurnDeliveryReport,
@@ -47,6 +51,453 @@ from hal9000_inside.task_ledger import TaskExecutionStatus, TaskDeliveryStatus
 from hal9000_inside.logging_config import log_dialogue_turn
 
 logger = logging.getLogger("hal9000_inside.assistant")
+
+_INABILITY_REPLY_RE = re.compile(
+    r"\b("
+    r"i\s+(?:cannot|can't|do\s+not|don't)\s+(?:directly\s+)?(?:access|search|browse|look\s+up|retrieve|check|verify)"
+    r"|i\s+(?:do\s+not|don't)\s+(?:know|possess|have\s+(?:access|information|data|details|a\s+real-time))"
+    r"|my\s+current\s+data\s*set\s+(?:focuses|does\s+not)"
+    r"|unable\s+to\s+(?:access|retrieve|verify|find)"
+    r"|not\s+(?:available\s+)?in\s+my\s+(?:current\s+)?(?:data|memory|context)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _reply_expresses_inability(reply: str) -> bool:
+    """Return True when a local LLM reply states it does not know or cannot access external data."""
+    return bool(_INABILITY_REPLY_RE.search((reply or "").strip()))
+
+
+_BARE_LOOKUP_COMMAND_RE = re.compile(
+    r"^(?:(?:ok|okay|please|hal|can you|could you|just)[,\s]+)*"
+    r"(?:check|search|look\s+up|verify)(?:\s+(?:it|that|this))?"
+    r"(?:\s+(?:on|in)\s+(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange)|the\s+web|online))?[\s.?!]*$",
+    re.IGNORECASE,
+)
+
+
+def _resolve_bare_lookup_request(
+    user_text: str,
+    recent_turns: List[Dict[str, Any]],
+    active_topic: Optional[str] = None,
+) -> str:
+    """When the user says a bare command like 'Check on Wikipedia.', carry over the previous user topic."""
+    if not _BARE_LOOKUP_COMMAND_RE.match((user_text or "").strip()):
+        return user_text
+    # Look back at previous user turns (excluding the current bare command)
+    for turn in reversed(recent_turns[:-1]):
+        if (turn.get("role") or "").lower() != "user":
+            continue
+        prev = str(turn.get("content") or "").strip()
+        if prev and not _BARE_LOOKUP_COMMAND_RE.match(prev):
+            return f"{user_text.strip()} (Topic: {prev})"
+    if active_topic and active_topic.strip().lower() not in ("wikipedia", "wikidata", "arxiv"):
+        return f"{user_text.strip()} (Topic: {active_topic.strip()})"
+    return user_text
+
+
+_WORD_NUMBERS = {
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty-five": 25,
+}
+
+_MORE_PAGES_RE = re.compile(
+    r"\b(?:more\s+(?:pages|articles|results)|next\s+(?:pages|articles|results)|"
+    r"search\s+for\s+more|show\s+(?:me\s+)?more|give\s+me\s+more|additional\s+(?:pages|articles|results))\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_PAGE_COUNT_RE = re.compile(
+    r"\b(?:top\s+|first\s+|give\s+me\s+|show\s+(?:me\s+)?|find\s+|search\s+(?:for\s+)?)?"
+    r"(?P<num>\d+|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|twenty-five)\s+"
+    r"(?:more\s+)?(?:wikipedia\s+)?(?:pages|articles|results)\b",
+    re.IGNORECASE,
+)
+
+_MULTIPAGE_INTENT_RE = re.compile(
+    r"\b(?:all\s+(?:the\s+)?(?:pages|articles)|multiple\s+(?:pages|articles)|"
+    r"(?:search|find|list|show|what|which)\s+(?:the\s+)?(?:pages|articles)(?:\s+on\s+wikipedia)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_multipage_request(
+    user_text: str,
+    last_search: Optional[Dict[str, Any]] = None,
+    default_limit: int = 5,
+    max_limit: int = 25,
+) -> tuple[bool, int, bool]:
+    """Parse multi-page search intent and requested limit.
+
+    Returns ``(is_multipage, requested_limit, is_more_followup)``.
+    Default is top 5 pages; asking for more pages expands the limit up to ``max_limit``.
+    """
+    text = (user_text or "").strip()
+    prev_limit = int((last_search or {}).get("limit") or default_limit)
+    is_more = bool(_MORE_PAGES_RE.search(text))
+
+    m_num = _EXPLICIT_PAGE_COUNT_RE.search(text)
+    if m_num:
+        raw_num = m_num.group("num").lower()
+        val = int(raw_num) if raw_num.isdigit() else _WORD_NUMBERS.get(raw_num, default_limit)
+        if is_more or re.search(r"\bmore\s+(?:wikipedia\s+)?(?:pages|articles|results)\b", text, re.IGNORECASE):
+            return True, max(1, min(prev_limit + val, max_limit)), True
+        return True, max(1, min(val, max_limit)), False
+
+    if is_more:
+        return True, max(default_limit, min(prev_limit + default_limit, max_limit)), True
+
+    if _MULTIPAGE_INTENT_RE.search(text):
+        return True, default_limit, False
+
+    return False, default_limit, False
+
+
+_EXPLICIT_WIKI_SOURCE_RE = re.compile(
+    r"\b(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange))\b",
+    re.IGNORECASE,
+)
+
+_PREFER_WEB_SEARCH_RE = re.compile(
+    r"\b("
+    r"(?:search|check|look\s+up)\s+(?:on\s+)?(?:the\s+)?(?:internet|web|online)"
+    r"|internet\s+search|web\s+search|tavily|searxng"
+    r"|latest\s+news|breaking\s+news|today'?s\s+news|recent\s+news"
+    r"|current\s+(?:price|version|release|status|weather)|latest\s+(?:version|release|update|announcement)"
+    r"|recently\s+released|what\s+happened\s+(?:today|recently|this\s+week)|weather\s+in\b"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+_OFFER_WEB_SEARCH_RE = re.compile(
+    r"\b("
+    r"(?:would\s+you\s+like|shall\s+i|should\s+i|do\s+you\s+want)\s+(?:me\s+to\s+)?(?:search|look\s+up|check)"
+    r"|i\s+can\s+(?:also\s+)?(?:search|look\s+up|check)\s+(?:on\s+)?(?:the\s+)?(?:internet|web|online|wikipedia)"
+    r"|offer\s+to\s+search|propose\s+to\s+search"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_CONFIRM_WEB_SEARCH_RE = re.compile(
+    r"^(?:(?:yes|yeah|yep|sure|ok|okay|please|go\s+ahead|do\s+it|certainly|affirmative|of\s+course)[,\s.!]*)+"
+    r"(?:(?:you\s+can\s+|please\s+)?(?:search|look\s+it\s+up|check)(?:\s+(?:for\s+it|that|on\s+the\s+internet|the\s+internet|the\s+web|online))?)?[\s.?!]*$"
+    r"|^(?:you\s+can|please)\s+(?:search|check|look\s+it\s+up)(?:\s+(?:on\s+)?(?:the\s+)?(?:internet|web|online))?[\s.?!]*$",
+    re.IGNORECASE,
+)
+
+
+def _reply_offers_web_search(reply: str) -> bool:
+    """Return True when HAL offered to search the Internet/web for the user."""
+    return bool(_OFFER_WEB_SEARCH_RE.search((reply or "").strip()))
+
+
+def _is_web_search_confirmation(user_text: str) -> bool:
+    """Return True when the user confirms a pending offer to search the Internet."""
+    clean = " ".join((user_text or "").strip().split())
+    return bool(clean and _CONFIRM_WEB_SEARCH_RE.match(clean))
+
+
+def _consume_pending_web_search_offer(assistant: Any, user_text: str, max_age_s: float = 120.0) -> Optional[str]:
+    """If HAL recently offered a web search and the user confirms, consume and return the original query."""
+    offer = getattr(assistant, "_pending_web_search_offer", None)
+    if not isinstance(offer, dict):
+        return None
+    ts = float(offer.get("ts") or 0.0)
+    if (time.monotonic() - ts) > max_age_s:
+        assistant._pending_web_search_offer = None
+        return None
+    if _is_web_search_confirmation(user_text):
+        assistant._pending_web_search_offer = None
+        q = str(offer.get("query") or "").strip()
+        return q or None
+    # New unrelated question clears the stale offer
+    assistant._pending_web_search_offer = None
+    return None
+
+
+def _should_prefer_web_search(user_text: str) -> bool:
+    """Return True when the utterance explicitly asks for Internet search or recent/live web info."""
+    text = (user_text or "").strip()
+    if _EXPLICIT_WIKI_SOURCE_RE.search(text):
+        return False
+    return bool(_PREFER_WEB_SEARCH_RE.search(text))
+
+
+async def _run_foreground_knowledge_precheck(
+    assistant: Any,
+    user_text: str,
+    current_task: Any,
+    timeout_s: float = 3.0,
+    resolved_query_text: Optional[str] = None,
+) -> tuple[Optional[str], bool]:
+    """Run a bounded check-first lookup via WebSearchRouter (Tavily -> SearXNG) or KnowledgeClient before local generation.
+
+    Uses multi-page search (default top 5 pages, expandable when the user asks for more pages).
+    Returns ``(research_note_override, found_verified_answer)``.
+    """
+    web_search = getattr(assistant, "web_search", None) or getattr(getattr(assistant, "second_thought", None), "web_search", None)
+    knowledge = getattr(assistant, "knowledge", None) or getattr(getattr(assistant, "second_thought", None), "knowledge", None)
+    wiki = getattr(assistant, "wiki", None) or getattr(getattr(assistant, "second_thought", None), "wiki", None)
+    if web_search is None and knowledge is None and wiki is None:
+        return None, False
+
+    assistant._last_turn_evidence = []
+    last_search = getattr(assistant, "_last_knowledge_search", None)
+    is_multipage, req_limit, is_more_followup = _parse_multipage_request(user_text, last_search=last_search)
+
+    source_text = resolved_query_text or user_text
+    # Extract carried-over topic if present ("Check on Wikipedia. (Topic: ...)")
+    topic_m = re.search(r"\(Topic:\s*(.+?)\)\s*$", source_text)
+    query_basis = topic_m.group(1).strip() if topic_m else source_text
+
+    if is_more_followup and isinstance(last_search, dict) and last_search.get("query"):
+        query = str(last_search["query"])
+        explicit_wiki = str(last_search.get("source") or "") == "wikipedia" or bool(
+            re.search(r"\bwikipedia\b", user_text or "", re.IGNORECASE)
+        )
+        prefer_web = str(last_search.get("source") or "") == "web_search"
+    else:
+        queries = SecondThoughtController._decompose_subqueries(query_basis)
+        query = queries[0] if queries else query_basis.strip()[:80]
+        explicit_wiki = bool(re.search(r"\bwikipedia\b", user_text or "", re.IGNORECASE))
+        prefer_web = _should_prefer_web_search(user_text)
+
+    if not query or query.lower() in ("wikipedia", "wikidata", "arxiv", "the web", "internet", "online"):
+        return None, False
+
+    eff_source = "wikipedia" if explicit_wiki else "auto"
+    prev_titles = set((last_search or {}).get("titles") or []) if is_more_followup else set()
+
+    # 0. Pluggable Internet Web Search (Tavily primary -> SearXNG fallback) when Internet/recent info requested
+    if prefer_web and web_search is not None and web_search.has_enabled_provider():
+        try:
+            ws_res = await web_search.search(
+                query,
+                max_results=req_limit,
+                timeout_s=min(max(timeout_s, 4.0), 6.0),
+            )
+            if ws_res.ok:
+                evidence_list = ws_res.to_evidence_list()
+                assistant._last_turn_evidence = evidence_list
+                assistant._last_knowledge_search = {
+                    "query": ws_res.query or query,
+                    "limit": req_limit,
+                    "source": "web_search",
+                    "titles": [r.title for r in ws_res.results],
+                }
+                display_results = (
+                    [r for r in ws_res.results if r.title not in prev_titles] or ws_res.results
+                    if is_more_followup
+                    else ws_res.results
+                )
+                if current_task is not None and hasattr(assistant, "task_ledger"):
+                    assistant.task_ledger.record_execution_start(current_task.task_id)
+                    for r_item in display_results[:req_limit]:
+                        assistant.task_ledger.add_evidence(
+                            current_task.task_id,
+                            f"web_search:{ws_res.provider}",
+                            {"query": ws_res.query, "max_results": req_limit},
+                            r_item.to_evidence_dict(),
+                        )
+                    assistant.task_ledger.complete_task(
+                        current_task.task_id,
+                        findings=web_search.format_for_reasoning(ws_res, max_items=req_limit)[:600],
+                    )
+                formatted = web_search.format_for_reasoning(ws_res, max_items=req_limit)
+                fallback_tag = " (via SearXNG fallback)" if ws_res.fallback_used else ""
+                note = (
+                    f"Verified live Internet search results via {ws_res.provider}{fallback_tag} "
+                    f"({len(display_results)} of top {req_limit} for '{ws_res.query}'):\n"
+                    f"{formatted}\n"
+                    f"Synthesize a clear, concise, factual answer for the user using only these verified results. "
+                    f"Never fabricate facts beyond these sources."
+                )
+                return note, True
+            return (
+                f"Live Internet search via {', '.join(ws_res.attempted_providers) or 'web search'} was attempted "
+                f"but providers were unavailable or returned no results ({ws_res.error or ws_res.status}). "
+                f"Truthfully inform the user that the live web search could not be completed and do NOT fabricate results."
+            ), False
+        except Exception as exc:
+            logger.debug("Foreground web search failed for %r: %s", query, exc)
+            return (
+                "Live Internet search was attempted and failed due to a network or provider error. "
+                "Truthfully inform the user and do NOT fabricate results."
+            ), False
+
+    try:
+        # 1. Multi-page search via KnowledgeClient (default top 5, expandable up to 25)
+        if knowledge is not None and hasattr(knowledge, "search_multiple"):
+            multi = await asyncio.wait_for(
+                knowledge.search_multiple(
+                    query,
+                    limit=req_limit,
+                    source=eff_source,
+                    overall_timeout=timeout_s,
+                ),
+                timeout=timeout_s + 0.5,
+            )
+            raw_items = multi.get("items") or [] if isinstance(multi, dict) else []
+            relevant_items = [
+                it for it in raw_items
+                if _is_public_result_relevant(query, it.get("title", ""), it.get("snippet", ""))
+            ]
+            if relevant_items:
+                assistant._last_knowledge_search = {
+                    "query": query,
+                    "limit": req_limit,
+                    "source": str(multi.get("source") or eff_source),
+                    "titles": [it["title"] for it in relevant_items],
+                }
+                display_items = (
+                    [it for it in relevant_items if it["title"] not in prev_titles] or relevant_items
+                    if is_more_followup
+                    else relevant_items
+                )
+                summary_parts = [
+                    f"{idx}. {it['title']}" + (f" ({it['snippet'][:90]})" if it.get("snippet") else "")
+                    for idx, it in enumerate(display_items[:req_limit], start=1)
+                ]
+                titles_only = ", ".join(it["title"] for it in display_items[:req_limit])
+
+                if is_multipage:
+                    if current_task is not None and hasattr(assistant, "task_ledger"):
+                        assistant.task_ledger.record_execution_start(current_task.task_id)
+                        assistant.task_ledger.add_evidence(
+                            current_task.task_id,
+                            "knowledge_client",
+                            {"query": query, "limit": req_limit},
+                            {
+                                "title": f"Top {len(relevant_items)} pages for {query}",
+                                "url": relevant_items[0].get("url", ""),
+                                "text": "; ".join(summary_parts)[:420],
+                            },
+                        )
+                        assistant.task_ledger.complete_task(
+                            current_task.task_id,
+                            findings=f"Found {len(relevant_items)} pages for '{query}': {titles_only}.",
+                        )
+                    batch_label = "additional " if is_more_followup else ""
+                    note = (
+                        f"Verified multi-page live lookup ({len(display_items)} {batch_label}pages of top {req_limit} for '{query}'): "
+                        f"{'; '.join(summary_parts[:8])}. "
+                        f"Summarize these verified pages concisely for the user, and note you can fetch more pages if asked."
+                    )
+                    return note, True
+
+                # Non-multipage lookup: fetch the top matching article's full extract AND include the other top-5 titles
+                top_item = relevant_items[0]
+                top_snippet = top_item.get("snippet", "")
+                if hasattr(knowledge, "fetch") and top_item.get("identifier") is not None:
+                    try:
+                        fetched = await asyncio.wait_for(
+                            knowledge.fetch(
+                                str(multi.get("source") or eff_source),
+                                top_item["identifier"],
+                                max_chars=2000,
+                                overall_timeout=max(1.0, timeout_s / 2),
+                            ),
+                            timeout=max(1.5, timeout_s / 2 + 0.5),
+                        )
+                        f_items = fetched.get("results") or [] if isinstance(fetched, dict) else []
+                        if f_items and f_items[0].get("content"):
+                            top_snippet = str(f_items[0]["content"]).strip()[:420]
+                    except Exception:
+                        pass
+                if current_task is not None and hasattr(assistant, "task_ledger"):
+                    assistant.task_ledger.record_execution_start(current_task.task_id)
+                    assistant.task_ledger.add_evidence(
+                        current_task.task_id,
+                        "knowledge_client",
+                        {"query": query, "limit": req_limit},
+                        {
+                            "title": top_item["title"],
+                            "url": top_item.get("url", ""),
+                            "text": top_snippet,
+                        },
+                    )
+                    assistant.task_ledger.complete_task(
+                        current_task.task_id,
+                        findings=f"{top_item['title']}: {top_snippet}",
+                    )
+                other_titles = [it["title"] for it in relevant_items[1:5]]
+                related_note = f" Related top pages also found: {', '.join(other_titles)}." if other_titles else ""
+                note = (
+                    f"Verified live lookup result (Wikipedia/Knowledge — {top_item['title']}): {top_snippet}{related_note} "
+                    f"Answer the user directly and concisely using this verified information."
+                )
+                return note, True
+
+        # 2. Fallback for mock/legacy KnowledgeClient without search_multiple
+        if knowledge is not None:
+            res = await asyncio.wait_for(
+                knowledge.search_and_fetch_best(
+                    query,
+                    source=eff_source,
+                    overall_timeout=timeout_s,
+                ),
+                timeout=timeout_s + 0.5,
+            )
+            if isinstance(res, dict) and res.get("status") == "ok" and res.get("text"):
+                title = str(res.get("title") or query).strip()
+                snippet = str(res["text"]).strip()[:420]
+                url = str(res.get("url") or "")
+                if _is_public_result_relevant(query, title, snippet):
+                    if current_task is not None and hasattr(assistant, "task_ledger"):
+                        assistant.task_ledger.record_execution_start(current_task.task_id)
+                        assistant.task_ledger.add_evidence(
+                            current_task.task_id,
+                            "knowledge_client",
+                            {"query": query},
+                            {"title": title, "url": url, "text": snippet},
+                        )
+                        assistant.task_ledger.complete_task(
+                            current_task.task_id,
+                            findings=f"{title}: {snippet}",
+                        )
+                    note = (
+                        f"Verified live lookup result (Wikipedia/Knowledge — {title}): {snippet} "
+                        f"Answer the user directly and concisely using this verified information."
+                    )
+                    return note, True
+
+        if wiki is not None:
+            art = await asyncio.wait_for(
+                wiki.search_and_fetch_best(query),
+                timeout=timeout_s,
+            )
+            if art and getattr(art, "status", "") == "ok" and getattr(art, "extract", ""):
+                title = str(getattr(art, "title", query)).strip()
+                snippet = str(art.extract).strip()[:420]
+                url = str(getattr(art, "url", "") or "")
+                if _is_public_result_relevant(query, title, snippet):
+                    if current_task is not None and hasattr(assistant, "task_ledger"):
+                        assistant.task_ledger.record_execution_start(current_task.task_id)
+                        assistant.task_ledger.add_evidence(
+                            current_task.task_id,
+                            "wikipedia_client",
+                            {"query": query},
+                            {"title": title, "url": url, "text": snippet},
+                        )
+                        assistant.task_ledger.complete_task(
+                            current_task.task_id,
+                            findings=f"{title}: {snippet}",
+                        )
+                    note = (
+                        f"Verified live lookup result (Wikipedia — {title}): {snippet} "
+                        f"Answer the user directly and concisely using this verified information."
+                    )
+                    return note, True
+    except Exception as exc:
+        logger.debug("Foreground knowledge precheck failed for %r: %s", query, exc)
+
+    return (
+        "Live lookup on built-in knowledge sources (Wikipedia/Wikidata/arXiv/Stack Exchange) was attempted "
+        "and returned no verified match. If you cannot answer with certainty, truthfully state that the check did not find a verified answer."
+    ), False
+
 
 async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[int], current_turn_seq: int):
     """Inner turn handler with true streaming speech, bounded retrieval, and delivery state."""
@@ -532,13 +983,47 @@ async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[
         or getattr(self.second_thought, "knowledge", None) is not None
         or getattr(self.second_thought, "wiki", None) is not None
     )
-    from hal9000_inside.cognition.second_thought import is_canonical_cognition_query
-    has_cognition_mcp = "cognition" in getattr(self.mcp, "_sessions", {})
-    cognition_query_trigger = bool(has_cognition_mcp and is_canonical_cognition_query(user_text))
-    effective_needs_research = bool(turn_context.needs_research or cognition_query_trigger)
+    from hal9000_inside.cognition.mcp_routing import handle_mcp_routing_command, match_mcp_routing_servers
+    connected_mcp_servers = list(getattr(self.mcp, "_sessions", {}).keys())
+    routing_cmd_reply = handle_mcp_routing_command(
+        user_text,
+        self.memory,
+        available_servers=connected_mcp_servers,
+    )
+    if routing_cmd_reply:
+        self.recent_openings.append(routing_cmd_reply)
+        self.ui.show_hal_reply(routing_cmd_reply)
+        report = await self._speak_text_via_streaming_pipeline(
+            routing_cmd_reply,
+            turn_id=f"asst_{user_turn_id}",
+            turn_sequence=current_turn_seq,
+            route="local",
+            persist_turn=True,
+            user_speech_end_ns=turn_speech_end_ns,
+        )
+        self.last_turn_delivery_report = report
+        return
+
+    confirmed_offer_query = _consume_pending_web_search_offer(self, user_text)
+    matched_mcp_servers = match_mcp_routing_servers(
+        user_text,
+        memory_store=self.memory,
+        connected_servers=connected_mcp_servers if connected_mcp_servers else None,
+    )
+    mcp_query_trigger = bool(matched_mcp_servers and connected_mcp_servers)
+    effective_needs_research = bool(turn_context.needs_research or mcp_query_trigger or confirmed_offer_query)
+    effective_research_request = (
+        f"Search the Internet for {confirmed_offer_query}"
+        if confirmed_offer_query
+        else _resolve_bare_lookup_request(
+            user_text,
+            recent_turns,
+            active_topic=turn_context.active_topic,
+        )
+    )
     if effective_needs_research and not self.local_only and has_research_provider and not cancelled_task:
-        effective_request = user_text
-        effective_topic = turn_context.active_topic or user_text[:80]
+        effective_request = effective_research_request
+        effective_topic = turn_context.active_topic or effective_research_request[:80]
         if re.search(r"\bresume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\b", user_text, re.IGNORECASE):
             if hasattr(self.task_ledger, "get_last_cancelled_or_interrupted_task"):
                 orig_task = self.task_ledger.get_last_cancelled_or_interrupted_task()
@@ -628,18 +1113,56 @@ async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[
     )
 
     # 4. Build prompt messages (Stage 5 exact local prompt contract for SmolLM3, or legacy remote prompt for injected LLM mocks)
+    precheck_verified = False
     if use_local_primary:
         research_note = (
             self.task_ledger.describe_truthful_status()
             if self.task_ledger.get_active_task() is not None
             else None
         )
+        # Check-first policy: for public knowledge/Wikipedia research queries, run a fast bounded lookup
+        # BEFORE local generation so HAL answers with verified facts rather than saying it cannot access Wikipedia.
+        if (
+            effective_needs_research
+            and not mcp_query_trigger
+            and not self.local_only
+            and has_research_provider
+            and not cancelled_task
+        ):
+            precheck_note, precheck_verified = await _run_foreground_knowledge_precheck(
+                self,
+                effective_research_request if confirmed_offer_query else user_text,
+                current_task,
+                timeout_s=5.0 if confirmed_offer_query else 3.0,
+                resolved_query_text=effective_research_request,
+            )
+            if precheck_note:
+                research_note = precheck_note
+        elif mcp_query_trigger and current_task is not None:
+            srv_list = ", ".join(matched_mcp_servers)
+            research_note = (
+                f"A live MCP lookup on [{srv_list}] is actively queued for this turn. "
+                f"Briefly confirm you are checking [{srv_list}] now rather than claiming you lack access."
+            )
         custom_persona = (
             self.system_prompt
             if (self.system_prompt and self.system_prompt != HAL9000_SYSTEM_PROMPT)
             else None
         )
         persona_state_text = self.persona_store.format_for_prompt()
+        has_builtin_knowledge = bool(
+            getattr(self, "knowledge", None) is not None
+            or getattr(self, "wiki", None) is not None
+            or getattr(getattr(self, "second_thought", None), "knowledge", None) is not None
+        )
+        if has_builtin_knowledge:
+            kb_line = "Built-in knowledge lookup: Wikipedia, Wikidata, arXiv, Stack Exchange."
+            persona_state_text = f"{persona_state_text}\n{kb_line}" if persona_state_text else kb_line
+        ws_router = getattr(self, "web_search", None)
+        if ws_router is not None and ws_router.has_enabled_provider() and not self.local_only:
+            enabled_ws = [p.name for p in ws_router.ordered_providers() if p.enabled and p.is_configured()]
+            ws_line = f"Live Internet search providers: {', '.join(enabled_ws)}."
+            persona_state_text = f"{persona_state_text}\n{ws_line}" if persona_state_text else ws_line
         connected_mcp = sorted(getattr(self.mcp, "_sessions", {}).keys())
         if connected_mcp:
             mcp_line = f"Connected MCP servers: {', '.join(connected_mcp)}."
@@ -1354,6 +1877,47 @@ async def handle_turn_inner(self, pcm_data: bytes, user_speech_end_ns: Optional[
         sample_rate_used = int(getattr(self.tts, "sample_rate", 22050))
         segment_dicts = []
         stage_timings_dict = turn_timings.to_dict()
+
+    # If foreground check-first lookup already succeeded and was spoken, mark task delivered so
+    # background Second Thought does not repeat the same finding.
+    if precheck_verified and current_task is not None and turn_delivery_status in ("completed", "partially_delivered"):
+        self.task_ledger.mark_delivery(current_task.task_id, TaskDeliveryStatus.DELIVERED)
+
+    # Track when HAL honestly states it does not know and proposes an Internet search,
+    # so a subsequent user confirmation ("yes, search the Internet") immediately runs and summarizes it.
+    final_reply_text = delivered_only or generated_full
+    if (
+        not precheck_verified
+        and not confirmed_offer_query
+        and not self.local_only
+        and turn_context.purpose in ("question", "request_action")
+        and (_reply_offers_web_search(final_reply_text) or _reply_expresses_inability(final_reply_text))
+    ):
+        self._pending_web_search_offer = {
+            "query": user_text,
+            "ts": time.monotonic(),
+        }
+
+    # Check-first fallback: if the local model expressed inability WITHOUT offering to search,
+    # automatically trigger background research so HAL checks before giving up.
+    if (
+        not effective_needs_research
+        and not precheck_verified
+        and not self.local_only
+        and has_research_provider
+        and not cancelled_task
+        and turn_context.purpose in ("question", "request_action")
+        and _reply_expresses_inability(final_reply_text)
+        and not _reply_offers_web_search(final_reply_text)
+    ):
+        effective_needs_research = True
+        if current_task is None:
+            current_task = self.task_ledger.create_task(
+                originating_turn_id=user_turn_id,
+                originating_request=user_text,
+                topic=turn_context.active_topic or user_text[:80],
+                required_tools=["web_search_wikipedia", "knowledge_search"],
+            )
 
     # Submit parallel remote second-thought assessment asynchronously (only if turn was not aborted mid-speech)
     if (

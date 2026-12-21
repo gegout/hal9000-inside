@@ -113,6 +113,7 @@ class SettingsView(Gtk.Box):
         self._build_dialogue_group()
         self._build_cognition_group()
         self._build_memory_group()
+        self._build_web_search_group()
         self._build_research_group()
         self._build_interface_group()
 
@@ -464,6 +465,135 @@ class SettingsView(Gtk.Box):
 
         self.pref_page.add(group)
 
+    def _build_web_search_group(self) -> None:
+        import asyncio
+        import threading
+        from ..web_search import (
+            DEFAULT_PROVIDER_PRIORITY,
+            build_web_search_router,
+            load_searxng_url,
+            load_tavily_api_key,
+            redact_key,
+            save_provider_api_key,
+        )
+
+        group = Adw.PreferencesGroup()
+        group.set_title("Web Search Providers")
+        group.set_description("Pluggable live Internet search (Tavily primary, self-hosted SearXNG fallback, Gemini Grounding slot)")
+
+        ws_cfg = self._effective_config.get("engine", {}).get("web_search", {})
+        self._pending_tavily_key: Optional[str] = None
+
+        # Enable/Disable Tavily
+        tavily_sw = Adw.SwitchRow()
+        tavily_sw.set_title("Enable Tavily (Primary)")
+        tavily_sw.set_subtitle("Live web search with concise synthesis hints")
+        tavily_sw.set_active(bool(ws_cfg.get("tavily_enabled", True)))
+        tavily_sw.connect("notify::active", lambda r, _p: self._mark_dirty("engine.web_search", "tavily_enabled", r.get_active()))
+        group.add(tavily_sw)
+
+        # Secure Tavily API Key (stored in ~/.hal9000-inside/secrets.json mode 0600, never config.toml)
+        cur_tavily_key = load_tavily_api_key()
+        tavily_key_row = Adw.PasswordEntryRow()
+        tavily_key_row.set_title(
+            f"Tavily API Key ({redact_key(cur_tavily_key) or 'not set'})"
+        )
+        def _on_tavily_key_changed(r: Adw.PasswordEntryRow) -> None:
+            self._pending_tavily_key = r.get_text().strip()
+            self.btn_apply.set_sensitive(True)
+            self.btn_cancel.set_sensitive(True)
+        tavily_key_row.connect("changed", _on_tavily_key_changed)
+        group.add(tavily_key_row)
+
+        # Enable/Disable SearXNG
+        searx_sw = Adw.SwitchRow()
+        searx_sw.set_title("Enable SearXNG (Fallback)")
+        searx_sw.set_subtitle("Self-hosted private metasearch engine (JSON API)")
+        searx_sw.set_active(bool(ws_cfg.get("searxng_enabled", True)))
+        searx_sw.connect("notify::active", lambda r, _p: self._mark_dirty("engine.web_search", "searxng_enabled", r.get_active()))
+        group.add(searx_sw)
+
+        # SearXNG Endpoint URL
+        searx_url_row = Adw.EntryRow()
+        searx_url_row.set_title("SearXNG Endpoint URL")
+        searx_url_row.set_text(str(ws_cfg.get("searxng_url") or load_searxng_url()))
+        searx_url_row.connect("changed", lambda r: self._mark_dirty("engine.web_search", "searxng_url", r.get_text().strip()))
+        group.add(searx_url_row)
+
+        # Enable/Disable Google Gemini Grounding (pluggable slot)
+        gemini_sw = Adw.SwitchRow()
+        gemini_sw.set_title("Enable Google Gemini Grounding")
+        gemini_sw.set_subtitle("Optional pluggable provider using Gemini Search Grounding")
+        gemini_sw.set_active(bool(ws_cfg.get("gemini_grounding_enabled", False)))
+        gemini_sw.connect("notify::active", lambda r, _p: self._mark_dirty("engine.web_search", "gemini_grounding_enabled", r.get_active()))
+        group.add(gemini_sw)
+
+        # Provider Priority Order
+        raw_prio = ws_cfg.get("priority") or list(DEFAULT_PROVIDER_PRIORITY)
+        prio_str = ", ".join(raw_prio) if isinstance(raw_prio, list) else str(raw_prio)
+        prio_row = Adw.EntryRow()
+        prio_row.set_title("Provider Priority")
+        prio_row.set_text(prio_str)
+        prio_row.connect(
+            "changed",
+            lambda r: self._mark_dirty(
+                "engine.web_search",
+                "priority",
+                [p.strip().lower() for p in r.get_text().split(",") if p.strip()],
+            ),
+        )
+        group.add(prio_row)
+
+        # Default Max Results
+        max_row = Adw.EntryRow()
+        max_row.set_title("Default Results Count (1-25)")
+        max_row.set_text(str(ws_cfg.get("default_max_results", 5)))
+        max_row.connect("changed", lambda r: self._on_int_edit(r, "engine.web_search", "default_max_results"))
+        group.add(max_row)
+
+        # Provider Health & Connectivity Test
+        health_row = Adw.ActionRow()
+        health_row.set_title("Provider Health")
+        health_row.set_subtitle("Click 'Test Connectivity' to probe configured providers")
+
+        test_btn = Gtk.Button(label="Test Connectivity")
+        test_btn.set_valign(Gtk.Align.CENTER)
+
+        def _on_test_clicked(_btn: Gtk.Button) -> None:
+            test_btn.set_sensitive(False)
+            health_row.set_subtitle("Testing Tavily, SearXNG, and pluggable providers...")
+
+            def _worker() -> None:
+                try:
+                    # Merge any staged edits for live testing without mutating saved config
+                    test_cfg = copy.deepcopy(self._effective_config)
+                    ws_target = test_cfg.setdefault("engine", {}).setdefault("web_search", {})
+                    for k, v in self._unsaved_edits.get("engine.web_search", {}).items():
+                        ws_target[k] = v
+                    if self._pending_tavily_key:
+                        save_provider_api_key("tavily", self._pending_tavily_key)
+                    router = build_web_search_router(test_cfg)
+                    health_map = asyncio.run(router.check_all_health(timeout_s=4.0))
+                    parts = [f"{name}: {h.status} ({h.detail})" for name, h in health_map.items()]
+                    summary = " | ".join(parts)
+                except Exception as exc:
+                    summary = f"Connectivity test error: {exc}"
+
+                def _update_ui() -> bool:
+                    health_row.set_subtitle(summary)
+                    test_btn.set_sensitive(True)
+                    return False
+
+                GLib.idle_add(_update_ui)
+
+            threading.Thread(target=_worker, name="hal-ws-health-test", daemon=True).start()
+
+        test_btn.connect("clicked", _on_test_clicked)
+        health_row.add_suffix(test_btn)
+        group.add(health_row)
+
+        self.pref_page.add(group)
+
     def _build_research_group(self) -> None:
         group = Adw.PreferencesGroup()
         group.set_title("Research and Tools")
@@ -527,14 +657,21 @@ class SettingsView(Gtk.Box):
 
     def _on_apply_clicked(self, btn: Gtk.Button) -> None:
         """Apply unsaved configuration atomically through HAL's service."""
-        if not self._unsaved_edits:
+        pending_tavily_key = getattr(self, "_pending_tavily_key", None)
+        if not self._unsaved_edits and pending_tavily_key is None:
             return
 
-        if self.send_cmd:
-            self.send_cmd(MessageType.CMD_APPLY_CONFIG, {"updates": self._unsaved_edits})
-        else:
-            from ..config import save_config_atomic
-            save_config_atomic(self._unsaved_edits)
+        if pending_tavily_key is not None:
+            from ..web_search import save_provider_api_key
+            save_provider_api_key("tavily", pending_tavily_key)
+            self._pending_tavily_key = None
+
+        if self._unsaved_edits:
+            if self.send_cmd:
+                self.send_cmd(MessageType.CMD_APPLY_CONFIG, {"updates": self._unsaved_edits})
+            else:
+                from ..config import save_config_atomic
+                save_config_atomic(self._unsaved_edits)
 
         self._saved_config = load_config()
         self._effective_config = copy.deepcopy(self._saved_config)

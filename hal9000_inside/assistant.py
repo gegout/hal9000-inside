@@ -503,6 +503,9 @@ class Hal9000Assistant:
             default_language=cfg_wiki.get("language", "en"),
         )
 
+        from .web_search import build_web_search_router
+        self.web_search = build_web_search_router(self.config)
+
         self.persona_store = PersonaStateStore(data_dir=data_dir)
         self.curiosity = CuriosityEngine(
             memory_store=self.memory,
@@ -520,6 +523,7 @@ class Hal9000Assistant:
             curiosity_engine=self.curiosity,
             knowledge_client=self.knowledge,
             wiki_client=self.wiki,
+            web_search=self.web_search,
             mcp_client=self.mcp,
             gate=self.remote_gate,
             on_speak_followup=self._speak_second_thought_followup,
@@ -1112,6 +1116,7 @@ class Hal9000Assistant:
         persist_turn: bool = True,
         user_speech_end_ns: int = 0,
         mood: Optional[str] = None,
+        show_first_sentence: bool = True,
     ) -> TurnDeliveryReport:
         """Deliver a complete text string (e.g. correction, pending research, or fallback) through the single ordered StreamingSpeechPipeline."""
         if getattr(self, "silent_chat", None) is not None and self.silent_chat.active:
@@ -1137,10 +1142,15 @@ class Hal9000Assistant:
                     pass
             return TurnDeliveryReport(
                 turn_id=turn_id,
-                turn_sequence=turn_sequence,
-                generated_full_text=clean,
+                proposed_text=clean,
                 delivered_text=clean,
-                delivery_status="completed" if clean else "not_delivered",
+                delivery_status="completed" if clean else "unspoken",
+                interrupted=False,
+                segments=[],
+                timings=TurnStageTimings(
+                    turn_id=turn_id,
+                    user_speech_end_ns=user_speech_end_ns or time.monotonic_ns(),
+                ),
             )
 
         scope = TurnCancellationScope(turn_id=turn_id, turn_sequence=turn_sequence)
@@ -1155,7 +1165,11 @@ class Hal9000Assistant:
                 cancel_scope=scope,
                 timings=timings,
                 mood=effective_mood,
-                on_sentence_ready=lambda idx, sent: self.ui.show_hal_reply(sent) if idx == 0 else None,
+                on_sentence_ready=(
+                    (lambda idx, sent: self.ui.show_hal_reply(sent) if idx == 0 else None)
+                    if show_first_sentence
+                    else None
+                ),
             )
         self.last_turn_delivery_report = report
         if persist_turn and (report.generated_full_text or report.delivered_Or_partial_text_for_context()):
@@ -1200,6 +1214,7 @@ class Hal9000Assistant:
             turn_sequence=turn_seq,
             route="remote_second_thought",
             persist_turn=True,
+            show_first_sentence=False,
         )
         log_dialogue_turn(
             speaker="HAL 9000",
@@ -1237,6 +1252,7 @@ class Hal9000Assistant:
             turn_sequence=self._turn_sequence,
             route="remote_pending_work",
             persist_turn=True,
+            show_first_sentence=False,
         )
         log_dialogue_turn(
             speaker="HAL 9000",

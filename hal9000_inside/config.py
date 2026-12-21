@@ -158,6 +158,21 @@ cache_ttl_seconds = 604800        # Fresh SQLite cache TTL in seconds (7 days)
 stale_ttl_seconds = 2592000       # Stale-while-revalidate TTL in seconds (30 days)
 max_output_chars = 6000           # Total serialized output bounding limit
 max_retries = 3                   # Retries with exponential backoff
+
+# Sublayer 4.7: Pluggable Web Search (Tavily Primary, Self-Hosted SearXNG Fallback, Gemini Grounding Slot)
+[engine.web_search]
+priority = ["tavily", "searxng", "gemini_grounding"]
+default_max_results = 5           # Default number of web search results (expandable on demand up to 25)
+timeout_seconds = 6.0             # Per-provider async request timeout in seconds
+language = "en"                   # Default search language
+tavily_enabled = true             # Primary provider (API key read from TAVILY_API_KEY env, ~/.bashrc, or secrets.json)
+tavily_endpoint = "https://api.tavily.com/search"
+tavily_search_depth = "basic"     # "basic" | "advanced"
+tavily_include_answer = true      # Request concise answer hint alongside results
+searxng_enabled = true            # Self-hosted fallback provider (JSON format required)
+searxng_url = "http://localhost:8080"
+gemini_grounding_enabled = false  # Pluggable Google Gemini Search Grounding slot (disabled by default)
+gemini_grounding_model = "gemini-2.5-flash"
 concurrency = 4                   # Concurrency limit for simultaneous requests
 user_agent = "HAL9000-Inside/0.8.1 (https://github.com/cgegout/hal9000-inside; contact: hal@discovery-one.space)"
 

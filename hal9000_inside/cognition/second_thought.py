@@ -123,6 +123,7 @@ CANONICAL_MEMORY_CATEGORIES = {
     "fact",
     "research",
     "curiosity",
+    "mcp_routing",
 }
 
 _CATEGORY_ALIASES = {
@@ -149,7 +150,7 @@ _QUESTION_OR_REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 _CANONICAL_DOMAIN_RE = re.compile(
-    r"\b(?:canonical|cognition|sunbeam|charmed\s+\w+|juju|maas|lxd|snapcraft|ubuntu\s+pro|landscape|microk8s|charmhub|mattermost|jira|launchpad|knowbot|ontology|our\s+roadmap|our\s+customers?|canonical\s+customers?|canonical\s+teams?|who\s+owns|who\s+is\s+in\s+charge)\b",
+    r"\b(?:canonical|cognition|sunbeam|openstack|microceph|microcloud|charmed\s+\w+|juju|maas|lxd|snapcraft|ubuntu\s+pro|landscape|microk8s|charmhub|mattermost|jira|launchpad|knowbot|ontology|our\s+roadmap|our\s+customers?|canonical\s+customers?|canonical\s+teams?|who\s+owns|who\s+is\s+in\s+charge)\b",
     re.IGNORECASE,
 )
 _CANONICAL_ONTOLOGY_RE = re.compile(
@@ -157,19 +158,140 @@ _CANONICAL_ONTOLOGY_RE = re.compile(
     re.IGNORECASE,
 )
 
-
-def is_canonical_cognition_query(text: str) -> bool:
-    """Return True ONLY when the utterance is an actual question/request about Canonical knowledge or ontology."""
-    clean = " ".join((text or "").strip().split())
-    if len(clean) < 8:
-        return False
-    return bool(_QUESTION_OR_REQUEST_RE.search(clean) and _CANONICAL_DOMAIN_RE.search(clean))
+COGNITION_INVESTIGATE_TIMEOUT_SECONDS = 60.0
+COGNITION_ONTOLOGY_TIMEOUT_SECONDS = 25.0
 
 
-def is_canonical_ontology_query(text: str) -> bool:
+def _extract_cognition_text_field(val: Any) -> str:
+    """Extract plain text from a Cognition field that may be a string or {'text': ...} wrapper."""
+    if isinstance(val, dict):
+        raw = val.get("text") or val.get("title") or val.get("name") or ""
+    else:
+        raw = val or ""
+    return " ".join(str(raw).replace("\n", " ").split()).strip()
+
+
+def format_cognition_result(raw: Any, query: str, max_items: int = 4) -> Tuple[str, List[str]]:
+    """Parse a Cognition MCP JSON response into a concise, speech-friendly summary and URLs.
+
+    Never emits raw ``answer_contract`` metadata or unparsed JSON braces to TTS.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return "", []
+
+    urls: List[str] = []
+    parsed: Any = None
+    if text.startswith("{") or text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = None
+
+    if not isinstance(parsed, dict):
+        # Plain-text response (or truncated non-JSON): avoid speaking raw JSON blobs.
+        if text.startswith("{") and '"answer_contract"' in text:
+            return f"Cognition returned a structured response for '{query}', but it could not be parsed cleanly.", urls
+        cleaned = " ".join(text.split())
+        return cleaned[:500], urls
+
+    parts: List[str] = []
+    total_found = parsed.get("total_found")
+    confidence = parsed.get("confidence") if isinstance(parsed.get("confidence"), dict) else {}
+    conf_score = confidence.get("score")
+    conf_label = confidence.get("label")
+
+    results = parsed.get("results")
+    if isinstance(results, list) and results:
+        header = f"Found {total_found} items" if isinstance(total_found, int) else f"Found {len(results)} items"
+        if isinstance(conf_score, (int, float)):
+            label_part = f", {conf_label}" if conf_label else ""
+            header += f" (confidence {int(conf_score)}%{label_part})"
+        item_summaries: List[str] = []
+        for entry in results[:max_items]:
+            if not isinstance(entry, dict):
+                continue
+            title = _extract_cognition_text_field(entry.get("title"))
+            if not title:
+                title = _extract_cognition_text_field(entry.get("snippet"))
+            if not title:
+                continue
+            # Trim truncation markers from Cognition titles
+            title = re.sub(r"\s*…\s*\[truncated[^\]]*\]", "", title).strip()
+            if len(title) > 120:
+                title = title[:117].rstrip() + "..."
+            meta_bits = [b for b in (entry.get("source"), entry.get("state")) if isinstance(b, str) and b.strip()]
+            if meta_bits:
+                item_summaries.append(f"{title} ({', '.join(meta_bits)})")
+            else:
+                item_summaries.append(title)
+            url = entry.get("url")
+            if isinstance(url, str) and url.startswith("http") and url not in urls:
+                urls.append(url)
+        if item_summaries:
+            parts.append(f"{header}. Top results: " + "; ".join(item_summaries) + ".")
+        else:
+            parts.append(f"{header}, but no readable titles were returned.")
+
+    # Handle direct answer/summary/text payloads (e.g. ontology(action="ask"))
+    if not parts:
+        for key in ("answer", "summary", "text", "message"):
+            val = _extract_cognition_text_field(parsed.get(key))
+            if val:
+                parts.append(val[:450])
+                break
+
+    # Fallback to org_context team leaders when no results/answer were returned
+    if not parts:
+        org_ctx = parsed.get("org_context") if isinstance(parsed.get("org_context"), dict) else {}
+        org_items = org_ctx.get("items") if isinstance(org_ctx.get("items"), list) else []
+        leader_bits: List[str] = []
+        for oi in org_items[:2]:
+            if not isinstance(oi, dict):
+                continue
+            for team in (oi.get("teams") or [])[:2]:
+                if not isinstance(team, dict):
+                    continue
+                t_name = str(team.get("team") or "").strip()
+                leaders = team.get("leaders") or []
+                l_names = [str(l.get("name") or "").strip() for l in leaders if isinstance(l, dict) and l.get("name")]
+                if t_name and l_names:
+                    leader_bits.append(f"{t_name} led by {', '.join(l_names)}")
+        if leader_bits:
+            parts.append("Org context: " + "; ".join(leader_bits) + ".")
+
+    if not parts:
+        if isinstance(total_found, int) and total_found == 0:
+            parts.append(f"No matching records found in Cognition for '{query}'.")
+        else:
+            parts.append(f"Cognition returned no summarized findings for '{query}'.")
+
+    return " ".join(parts)[:600], urls
+
+
+async def _call_cognition_mcp_tool(
+    mcp: Any,
+    tool_name: str,
+    arguments: Dict[str, Any],
+    timeout: float,
+) -> str:
+    """Invoke an MCP tool requesting full JSON (max_chars=0), with fallback for simple mocks."""
+    try:
+        return await mcp.call_tool(tool_name, arguments, timeout=timeout, max_chars=0)
+    except TypeError:
+        return await mcp.call_tool(tool_name, arguments, timeout=timeout)
+
+
+def is_canonical_cognition_query(text: str, memory_store: Optional[Any] = None) -> bool:
+    """Return True ONLY when the utterance is an actual question/request matching Cognition routing terms in memory."""
+    from hal9000_inside.cognition.mcp_routing import match_mcp_routing_servers
+    return "cognition" in match_mcp_routing_servers(text, memory_store=memory_store)
+
+
+def is_canonical_ontology_query(text: str, memory_store: Optional[Any] = None) -> bool:
     """Return True when a Canonical query asks about relationships, ownership, or ontology structure."""
     clean = " ".join((text or "").strip().split())
-    return bool(is_canonical_cognition_query(clean) and _CANONICAL_ONTOLOGY_RE.search(clean))
+    return bool(is_canonical_cognition_query(clean, memory_store=memory_store) and _CANONICAL_ONTOLOGY_RE.search(clean))
 
 
 def _is_low_signal_filler_utterance(text: str) -> bool:
@@ -273,6 +395,51 @@ class RemoteCallGate:
             return await coro_factory()
 
 
+_PUBLIC_SEARCH_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "onto", "about",
+    "what", "who", "why", "how", "when", "where", "which", "are", "was", "were",
+    "have", "has", "had", "want", "need", "know", "known", "tell", "give", "show", "find",
+    "check", "look", "search", "latest", "recent", "current", "issue", "issues",
+    "bug", "bugs", "error", "errors", "please", "could", "would", "should", "can",
+    "will", "just", "also", "then", "than", "there", "their", "they", "them",
+    "your", "you", "our", "yeah", "okay", "added", "add", "put", "route", "routing",
+    "server", "mcp", "more", "some", "any", "all", "not", "but", "does", "did",
+    "many", "much", "total", "number", "count", "bigger", "biggest", "largest",
+    "smallest", "other", "wikipedia", "wikidata", "arxiv",
+})
+
+
+def _is_public_result_relevant(query: str, title: str, text: str) -> bool:
+    """Reject unrelated public/Wikipedia fallback hits that share no topical terms with the query."""
+    q_tokens = list(dict.fromkeys(
+        t for t in re.findall(r"[a-z0-9]{3,}", (query or "").lower())
+        if t not in _PUBLIC_SEARCH_STOPWORDS
+    ))
+    if not q_tokens:
+        return False
+    title_lower = (title or "").lower()
+    haystack_lower = f"{title_lower} {(text or '').lower()}"
+    haystack_tokens = set(re.findall(r"[a-z0-9]{3,}", haystack_lower))
+    title_tokens = set(re.findall(r"[a-z0-9]{3,}", title_lower))
+
+    def _token_present(tok: str, bag: set[str], raw: str) -> bool:
+        if tok in bag:
+            return True
+        stem = tok[:-1] if len(tok) >= 5 and tok.endswith("s") else tok
+        if stem in bag:
+            return True
+        return len(stem) >= 5 and stem in raw
+
+    title_hits = sum(1 for tok in q_tokens if _token_present(tok, title_tokens, title_lower))
+    head_tok = q_tokens[-1]
+    head_in_title = _token_present(head_tok, title_tokens, title_lower)
+    if title_hits >= 2 or (title_hits >= 1 and head_in_title):
+        return True
+    body_hits = sum(1 for tok in q_tokens if _token_present(tok, haystack_tokens, haystack_lower))
+    required = 1 if len(q_tokens) == 1 else min(2, len(q_tokens))
+    return body_hits >= required and (len(q_tokens) == 1 or _token_present(head_tok, haystack_tokens, haystack_lower) or title_hits >= 2)
+
+
 class SecondThoughtController:
     """Orchestrates parallel remote reflection, deep research, and spoken follow-up gating."""
 
@@ -285,6 +452,7 @@ class SecondThoughtController:
         curiosity_engine: Optional[Any] = None,
         knowledge_client: Optional[Any] = None,
         wiki_client: Optional[Any] = None,
+        web_search: Optional[Any] = None,
         mcp_client: Optional[Any] = None,
         gate: Optional[RemoteCallGate] = None,
         on_speak_followup: Optional[Callable[..., Any]] = None,
@@ -300,6 +468,12 @@ class SecondThoughtController:
         self.remote_llm = remote_llm if remote_llm is not None else remote_llm_client
         self.memory = memory_store
         self.brain_controller = brain_controller
+        if self.memory is not None:
+            try:
+                from hal9000_inside.cognition.mcp_routing import ensure_default_routing_memories
+                ensure_default_routing_memories(self.memory)
+            except Exception:
+                pass
         self.persona_store = persona_store
         self.context_manager = context_manager or ContextSummaryManager(memory_store, brain_controller=brain_controller)
         self.task_ledger = task_ledger or TaskLedger(brain_controller=brain_controller)
@@ -310,6 +484,7 @@ class SecondThoughtController:
         self.curiosity = curiosity_engine
         self.knowledge = knowledge_client
         self.wiki = wiki_client
+        self.web_search = web_search
         self.mcp = mcp_client
         self.gate = gate or RemoteCallGate()
         self.on_speak_followup = on_speak_followup
@@ -539,6 +714,16 @@ class SecondThoughtController:
         task = self.task_ledger.get_task(item.task_id) if item.task_id else None
         if task is not None and task.execution_status == TaskExecutionStatus.CANCELLED:
             return ""
+        if (
+            payload is not None
+            and payload.decision == SecondThoughtDecision.NO_RESPONSE_NEEDED
+            and not (payload.spoken_followup or "").strip()
+            and (
+                task is None
+                or task.execution_status not in (TaskExecutionStatus.FAILED, TaskExecutionStatus.PARTIALLY_SUCCEEDED)
+            )
+        ):
+            return ""
 
         candidate = ""
         if payload is not None and payload.spoken_followup and payload.spoken_followup.strip():
@@ -602,49 +787,167 @@ class SecondThoughtController:
         citations: List[str] = []
         limitations: List[str] = []
 
+        from hal9000_inside.cognition.mcp_routing import match_mcp_routing_servers
+
         for q in queries[:3]:
             found_for_q = False
-            # 0. Route strictly: Cognition is ONLY for Canonical knowledge & Canonical ontology;
-            #    general/public/scientific queries go directly to public web/Wikipedia search.
-            is_canonical_q = is_canonical_cognition_query(item.user_utterance) or is_canonical_cognition_query(q)
+            # 0. Route via HAL's memory-backed MCP routing rules (Cognition + any other configured MCP server).
+            connected_mcp = list(getattr(self.mcp, "_sessions", {}).keys()) if self.mcp is not None else []
+            matched_servers = list(dict.fromkeys(
+                match_mcp_routing_servers(item.user_utterance, memory_store=self.memory)
+                + match_mcp_routing_servers(q, memory_store=self.memory)
+            ))
+            is_canonical_q = "cognition" in matched_servers
             if not found_for_q and is_canonical_q and self.mcp is not None:
                 try:
                     mcp_tools = self.mcp.get_openai_tools() if hasattr(self.mcp, "get_openai_tools") else []
                     tool_names = {t.get("function", {}).get("name") for t in (mcp_tools or [])}
                     # Use ontology(action="ask") first for Canonical relationship/ownership questions
                     ont_tool = "ontology" if "ontology" in tool_names else ("cognition_ontology" if "cognition_ontology" in tool_names else None)
-                    if ont_tool and is_canonical_ontology_query(item.user_utterance):
-                        ont_res = await self.mcp.call_tool(
+                    if ont_tool and is_canonical_ontology_query(item.user_utterance, memory_store=self.memory):
+                        ont_res = await _call_cognition_mcp_tool(
+                            self.mcp,
                             ont_tool,
                             {"action": "ask", "params": {"text": q}},
-                            timeout=12.0,
+                            timeout=COGNITION_ONTOLOGY_TIMEOUT_SECONDS,
                         )
-                        if ont_res and str(ont_res).strip():
-                            ont_snip = str(ont_res).strip()[:450]
+                        ont_snip, ont_urls = format_cognition_result(ont_res, q)
+                        if ont_snip:
+                            ev_url = ont_urls[0] if ont_urls else "https://mele-2.taildbd3d0.ts.net/mcp"
                             self.task_ledger.add_evidence(
                                 task.task_id,
                                 "cognition_ontology",
                                 {"action": "ask", "text": q},
-                                {"title": f"Cognition Ontology: {q}", "url": "https://mele-2.taildbd3d0.ts.net/mcp", "text": ont_snip},
+                                {"title": f"Cognition Ontology: {q}", "url": ev_url, "text": ont_snip},
                             )
                             excerpts.append(f"Cognition Ontology ({q}): {ont_snip}")
+                            for u in ont_urls:
+                                if u not in citations:
+                                    citations.append(u)
                             found_for_q = True
 
                     cog_tool = "investigate" if "investigate" in tool_names else ("cognition_investigate" if "cognition_investigate" in tool_names else None)
                     if cog_tool:
-                        cog_res = await self.mcp.call_tool(cog_tool, {"question": q, "budget": "quick"}, timeout=20.0)
-                        if cog_res and str(cog_res).strip():
-                            text_snip = str(cog_res).strip()[:600]
+                        cog_res = await _call_cognition_mcp_tool(
+                            self.mcp,
+                            cog_tool,
+                            {"question": q, "budget": "quick"},
+                            timeout=COGNITION_INVESTIGATE_TIMEOUT_SECONDS,
+                        )
+                        text_snip, cog_urls = format_cognition_result(cog_res, q)
+                        if text_snip:
+                            ev_url = cog_urls[0] if cog_urls else "https://mele-2.taildbd3d0.ts.net/mcp"
                             self.task_ledger.add_evidence(
                                 task.task_id,
                                 "cognition_mcp",
                                 {"query": q, "budget": "quick"},
-                                {"title": f"Cognition: {q}", "url": "https://mele-2.taildbd3d0.ts.net/mcp", "text": text_snip},
+                                {"title": f"Cognition: {q}", "url": ev_url, "text": text_snip},
                             )
-                            excerpts.append(f"Cognition World Model ({q}): {text_snip}")
+                            excerpts.append(f"Cognition ({q}): {text_snip}")
+                            for u in cog_urls:
+                                if u not in citations:
+                                    citations.append(u)
                             found_for_q = True
                 except Exception as exc:
-                    logger.debug(f"Cognition MCP query failed: {exc}")
+                    logger.warning(f"Cognition MCP query failed for '{q}': {exc}")
+                    self.task_ledger.add_evidence(
+                        task.task_id,
+                        "cognition_mcp",
+                        {"query": q},
+                        None,
+                        error=exc,
+                    )
+                    limitations.append(f"Cognition MCP error on '{q}': {exc}")
+
+            # 0b. Route to any other user-configured MCP server matched in memory (e.g. snapstats, pragma, data-mesh)
+            other_mcp_servers = [s for s in matched_servers if s != "cognition" and (not connected_mcp or s in connected_mcp)]
+            if not found_for_q and other_mcp_servers and self.mcp is not None:
+                tools_map = getattr(self.mcp, "_tools_map", {}) or {}
+                for srv_name in other_mcp_servers:
+                    srv_tools = [t_key for t_key, (s_n, _t_def) in tools_map.items() if s_n.lower() == srv_name]
+                    chosen_tool = None
+                    for pref in ("search", "query", "lookup", "investigate", "list"):
+                        chosen_tool = next((t for t in srv_tools if pref in t.lower()), None)
+                        if chosen_tool:
+                            break
+                    if not chosen_tool and srv_tools:
+                        chosen_tool = srv_tools[0]
+                    if not chosen_tool:
+                        continue
+                    try:
+                        # Build a best-effort query payload matching the tool's schema property name
+                        t_def = tools_map[chosen_tool][1]
+                        schema = getattr(t_def, "inputSchema", None) or getattr(t_def, "input_schema", None) or {}
+                        props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+                        arg_key = next((k for k in ("query", "question", "text", "search", "q", "name") if k in props), None)
+                        tool_args = {arg_key: q} if arg_key else {}
+                        srv_res = await _call_cognition_mcp_tool(self.mcp, chosen_tool, tool_args, timeout=30.0)
+                        text_snip, srv_urls = format_cognition_result(srv_res, q)
+                        if text_snip:
+                            self.task_ledger.add_evidence(
+                                task.task_id,
+                                f"mcp:{srv_name}",
+                                tool_args,
+                                {"title": f"{srv_name}: {q}", "url": srv_urls[0] if srv_urls else f"mcp://{srv_name}", "text": text_snip},
+                            )
+                            excerpts.append(f"{srv_name} ({q}): {text_snip}")
+                            for u in srv_urls:
+                                if u not in citations:
+                                    citations.append(u)
+                            found_for_q = True
+                            break
+                    except Exception as exc:
+                        logger.warning(f"MCP [{srv_name}] tool '{chosen_tool}' failed for '{q}': {exc}")
+                        self.task_ledger.add_evidence(
+                            task.task_id, f"mcp:{srv_name}", {"query": q}, None, error=exc
+                        )
+                        limitations.append(f"MCP {srv_name} error on '{q}': {exc}")
+
+            # Pluggable Web Search (Tavily primary -> SearXNG fallback) for general/recent Internet queries
+            prefer_web = bool(
+                re.search(
+                    r"\b(internet|web\s+search|search\s+the\s+web|online|tavily|searxng|latest\s+news|today'?s\s+news|breaking\s+news|current\s+(?:price|version|release|weather)|recently\s+released|what\s+happened)\b",
+                    item.user_utterance or "",
+                    re.IGNORECASE,
+                )
+            )
+            if (
+                not found_for_q
+                and not is_canonical_q
+                and prefer_web
+                and self.web_search is not None
+                and self.web_search.has_enabled_provider()
+            ):
+                try:
+                    ws_res = await self.web_search.search(q, max_results=5)
+                    if ws_res.ok:
+                        for r_item in ws_res.results[:5]:
+                            self.task_ledger.add_evidence(
+                                task.task_id,
+                                f"web_search:{ws_res.provider}",
+                                {"query": q},
+                                r_item.to_evidence_dict(),
+                            )
+                            if r_item.url and r_item.url not in citations:
+                                citations.append(r_item.url)
+                        formatted_ws = self.web_search.format_for_reasoning(ws_res, max_items=5)
+                        if formatted_ws and formatted_ws not in excerpts:
+                            excerpts.append(formatted_ws)
+                        found_for_q = True
+                    else:
+                        self.task_ledger.add_evidence(
+                            task.task_id,
+                            f"web_search:{ws_res.provider}",
+                            {"query": q},
+                            None,
+                            error=RuntimeError(ws_res.error or ws_res.status),
+                        )
+                        limitations.append(f"Web search unavailable on '{q}': {ws_res.error or ws_res.status}")
+                except Exception as exc:
+                    self.task_ledger.add_evidence(
+                        task.task_id, "web_search", {"query": q}, None, error=exc
+                    )
+                    limitations.append(f"Web search error on '{q}': {exc}")
 
             # Public web / Wikipedia search is ONLY for non-Canonical general knowledge
             # (never fall back to generic Wikipedia articles for internal Canonical queries).
@@ -655,18 +958,28 @@ class SecondThoughtController:
                         text_snip = str(res["text"]).strip()[:350]
                         url = str(res.get("url") or "")
                         title = str(res.get("title") or q)
-                        self.task_ledger.add_evidence(
-                            task.task_id,
-                            "knowledge_client",
-                            {"query": q},
-                            {"title": title, "url": url, "text": text_snip},
-                        )
-                        entry = f"{title}: {text_snip}"
-                        if entry not in excerpts:
-                            excerpts.append(entry)
-                        if url and url not in citations:
-                            citations.append(url)
-                        found_for_q = True
+                        if _is_public_result_relevant(q, title, text_snip):
+                            self.task_ledger.add_evidence(
+                                task.task_id,
+                                "knowledge_client",
+                                {"query": q},
+                                {"title": title, "url": url, "text": text_snip},
+                            )
+                            entry = f"{title}: {text_snip}"
+                            if entry not in excerpts:
+                                excerpts.append(entry)
+                            if url and url not in citations:
+                                citations.append(url)
+                            found_for_q = True
+                        else:
+                            logger.debug(
+                                "Discarding irrelevant knowledge_client hit %r for query %r",
+                                title,
+                                q,
+                            )
+                            self.task_ledger.add_evidence(
+                                task.task_id, "knowledge_client", {"query": q}, ""
+                            )
                     else:
                         err_reason = res.get("error") if isinstance(res, dict) else None
                         if err_reason:
@@ -691,18 +1004,28 @@ class SecondThoughtController:
                         snip = str(art.extract).strip()[:350]
                         url = str(getattr(art, "url", "") or "")
                         title = str(getattr(art, "title", q))
-                        self.task_ledger.add_evidence(
-                            task.task_id,
-                            "wikipedia_client",
-                            {"query": q},
-                            {"title": title, "url": url, "text": snip},
-                        )
-                        entry = f"{title}: {snip}"
-                        if entry not in excerpts:
-                            excerpts.append(entry)
-                        if url and url not in citations:
-                            citations.append(url)
-                        found_for_q = True
+                        if _is_public_result_relevant(q, title, snip):
+                            self.task_ledger.add_evidence(
+                                task.task_id,
+                                "wikipedia_client",
+                                {"query": q},
+                                {"title": title, "url": url, "text": snip},
+                            )
+                            entry = f"{title}: {snip}"
+                            if entry not in excerpts:
+                                excerpts.append(entry)
+                            if url and url not in citations:
+                                citations.append(url)
+                            found_for_q = True
+                        else:
+                            logger.debug(
+                                "Discarding irrelevant wikipedia_client hit %r for query %r",
+                                title,
+                                q,
+                            )
+                            self.task_ledger.add_evidence(
+                                task.task_id, "wikipedia_client", {"query": q}, ""
+                            )
                     else:
                         self.task_ledger.add_evidence(
                             task.task_id, "wikipedia_client", {"query": q}, ""
@@ -713,7 +1036,35 @@ class SecondThoughtController:
                     )
                     limitations.append(f"Wikipedia error on '{q}': {exc}")
 
-            if not found_for_q and self.knowledge is None and self.wiki is None:
+            if (
+                not found_for_q
+                and not is_canonical_q
+                and not prefer_web
+                and self.web_search is not None
+                and self.web_search.has_enabled_provider()
+            ):
+                try:
+                    ws_res = await self.web_search.search(q, max_results=5)
+                    if ws_res.ok:
+                        for r_item in ws_res.results[:5]:
+                            self.task_ledger.add_evidence(
+                                task.task_id,
+                                f"web_search:{ws_res.provider}",
+                                {"query": q},
+                                r_item.to_evidence_dict(),
+                            )
+                            if r_item.url and r_item.url not in citations:
+                                citations.append(r_item.url)
+                        formatted_ws = self.web_search.format_for_reasoning(ws_res, max_items=5)
+                        if formatted_ws and formatted_ws not in excerpts:
+                            excerpts.append(formatted_ws)
+                        found_for_q = True
+                    else:
+                        limitations.append(f"Web search fallback on '{q}': {ws_res.error or ws_res.status}")
+                except Exception as exc:
+                    limitations.append(f"Web search fallback error on '{q}': {exc}")
+
+            if not found_for_q and self.knowledge is None and self.wiki is None and self.web_search is None:
                 self.task_ledger.add_evidence(
                     task.task_id,
                     "research_provider",
@@ -792,13 +1143,36 @@ class SecondThoughtController:
 
         # 3. Strip common conversational prefixes to extract the core entity/topic
         cleaned = re.sub(
-            r"^(?:can you\s+|could you\s+|please\s+|hal[,\s]+)*(?:research|search(?:\s+for)?|investigate|look\s+up|find\s+out(?:\s+about)?|check(?:\s+the\s+databanks)?(?:\s+on|\s+for|\s+about)?|verify(?:\s+sources\s+on)?|tell\s+me\s+about|what\s+do\s+(?:current\s+)?(?:studies|sources|papers|records)\s+say\s+about|resume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\s+(?:into|on|about)?)\s+",
+            r"^(?:(?:ok|okay|well|so|now|but|and|hey|hal|please|can you|could you|would you)[,\s]+)*"
+            r"(?:research|search(?:\s+(?:for\s+)?(?:all\s+)?(?:the\s+)?(?:top\s+)?(?:\d+\s+)?(?:pages|articles|results))?(?:\s+(?:on|in)\s+(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange)))?(?:\s+for)?|"
+            r"investigate|look\s+up|find\s+out(?:\s+about)?|find(?:\s+(?:the\s+)?(?:top\s+)?(?:\d+\s+)?(?:pages|articles|results))?(?:\s+(?:on|in)\s+(?:wikipedia|wikidata|arxiv))?|"
+            r"list(?:\s+(?:the\s+)?(?:top\s+)?(?:\d+\s+)?(?:pages|articles|results))?(?:\s+(?:on|in)\s+(?:wikipedia|wikidata|arxiv))?|"
+            r"check(?:\s+the\s+databanks)?(?:\s+(?:on|in)\s+(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange)))?(?:\s+on|\s+for|\s+about)?|"
+            r"verify(?:\s+sources\s+on)?|tell\s+me\s+about|"
+            r"what\s+do\s+(?:current\s+)?(?:studies|sources|papers|records)\s+say\s+about|"
+            r"resume\s+(?:our\s+|the\s+)?(?:original\s+)?(?:investigation|search|research)\s+(?:into|on|about)?)\s+",
             "",
             raw,
             flags=re.IGNORECASE,
         )
+        cleaned = re.sub(
+            r"^(?:(?:which|that)\s+(?:uh\s+|um\s+)?(?:speak|talk|are)\s+about\s+|about\s+|on\s+|regarding\s+|"
+            r"the\s+number\s+of\s+|what\s+(?:is|are)\s+(?:the\s+)?|who\s+(?:is|was|are)\s+(?:the\s+)?|"
+            r"how\s+(?:many|much)\s+(?:known\s+)?)",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"\b(?:we\s+have|we\s+know|do\s+we\s+have|do\s+we\s+know|are\s+there|you\s+have)\s*[?.!]*$",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip()
         cleaned = re.sub(r"[^\w\s\-]", " ", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if cleaned.lower() in ("wikipedia", "wikidata", "arxiv", "the web", "online"):
+            cleaned = ""
         if not cleaned:
             cleaned = re.sub(r"[^\w\s\-]", " ", raw).strip()
 
@@ -1087,6 +1461,17 @@ class SecondThoughtController:
                     item.turn_sequence,
                 )
                 self.deferred_or_discarded_turn_ids.append(item.turn_id)
+                return
+            if (
+                task is not None
+                and task.delivery_status == TaskDeliveryStatus.DELIVERED
+                and payload.decision != SecondThoughtDecision.NECESSARY_CORRECTION
+            ):
+                logger.info(
+                    "Task %s for turn %d was already delivered; skipping duplicate pending-work delivery",
+                    task.task_id,
+                    item.turn_sequence,
+                )
                 return
 
             spoken_pending = self._build_pending_work_speech(item, "", payload)

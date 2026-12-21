@@ -254,7 +254,7 @@ class KnowledgeClient:
             raise ValueError("Invalid query")
         eff_lang = self._validate_language(language or self.default_language)
         eff_source = self.route(query) if source == "auto" else source
-        clamped_limit = max(1, min(int(limit), 10))
+        clamped_limit = max(1, min(int(limit), 25))
 
         coro = self._dedup_run(
             eff_source, "search", query.strip(), clamped_limit, eff_lang, site
@@ -825,3 +825,53 @@ class KnowledgeClient:
         item["status"] = fetch_res.get("status", "ok")
         item["text"] = item.get("content", "")
         return item
+
+    async def search_multiple(
+        self,
+        query: str,
+        limit: int = 5,
+        source: str = "auto",
+        language: Optional[str] = None,
+        site: str = "stackoverflow",
+        overall_timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Search and return the top ``limit`` non-disambiguation pages (default 5, up to 25)."""
+        eff_source = self.route(query) if source == "auto" else source
+        eff_limit = max(1, min(int(limit), 25))
+        # Request a slight buffer for Wikipedia so disambiguation filtering still yields up to eff_limit items
+        fetch_limit = min(25, eff_limit + 2) if eff_source == "wikipedia" else eff_limit
+        search_res = await self.search(
+            query,
+            source=eff_source,
+            limit=fetch_limit,
+            language=language,
+            site=site,
+            overall_timeout=overall_timeout,
+        )
+        results = search_res.get("results", [])
+        if eff_source == "wikipedia":
+            candidates = [r for r in results if "(disambiguation)" not in r.get("title", "").lower()]
+            if not candidates:
+                candidates = results
+        else:
+            candidates = results
+
+        items = [
+            {
+                "title": str(r.get("title") or "").strip(),
+                "url": str(r.get("url") or "").strip(),
+                "snippet": str(r.get("content") or "").strip()[:220],
+                "identifier": r.get("identifier"),
+                "source": eff_source,
+            }
+            for r in candidates[:eff_limit]
+            if r.get("title")
+        ]
+        return {
+            "status": search_res.get("status", "ok") if items else "empty",
+            "source": eff_source,
+            "query": query,
+            "limit": eff_limit,
+            "count": len(items),
+            "items": items,
+        }

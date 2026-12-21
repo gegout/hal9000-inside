@@ -117,7 +117,24 @@ def run_doctor_checks(
 
     # 3. Cognition MCP connection (Canonical knowledge server on tailnet)
     cog_key = os.environ.get("COGNITION_API_KEY", "").strip()
-    cog_url = os.environ.get("COGNITION_MCP_URL", "https://mele-2.taildbd3d0.ts.net/mcp").strip()
+    cog_url = os.environ.get("COGNITION_MCP_URL", "").strip()
+    if not cog_key or not cog_url:
+        try:
+            from .mcp.client_manager import MCPClientManager
+            mcp_mgr = MCPClientManager(enable_search_mcp=False)
+            cog_conf = mcp_mgr.load_server_configs().get("cognition")
+            if isinstance(cog_conf, dict):
+                if not cog_url:
+                    cog_url = str(cog_conf.get("url") or cog_conf.get("httpUrl") or "").strip()
+                if not cog_key:
+                    hdrs, _missing = MCPClientManager._resolve_http_headers(cog_conf)
+                    auth_hdr = hdrs.get("Authorization") or hdrs.get("authorization") or ""
+                    if auth_hdr.strip():
+                        cog_key = auth_hdr.strip()
+        except Exception:
+            pass
+    if not cog_url:
+        cog_url = "https://mele-2.taildbd3d0.ts.net/mcp"
     cog_health_url = cog_url[:-4] + "/health" if cog_url.endswith("/mcp") else cog_url.rstrip("/") + "/health"
     c_code, c_body, c_err = _http_get_json(cog_health_url, timeout=timeout)
     if c_code == 200 and isinstance(c_body, dict) and c_body.get("status") == "ok":
@@ -126,7 +143,7 @@ def run_doctor_checks(
             cog_detail = "Cognition MCP reachable & key set"
         else:
             cog_status = "degraded"
-            cog_detail = "Cognition reachable, COGNITION_API_KEY not in env"
+            cog_detail = "Cognition reachable, COGNITION_API_KEY not configured"
     elif not cog_key:
         cog_status = "offline_intentional"
         cog_detail = "Optional — not configured"
@@ -201,10 +218,45 @@ def run_doctor_checks(
             workers_status = "healthy"
             workers_detail = "IPC, audio loop & reflection nominal"
 
+    # 9. Pluggable Web Search (Tavily primary + self-hosted SearXNG fallback)
+    ws_cfg = cfg.get("engine", {}).get("web_search", {})
+    if local_only:
+        ws_status = "offline_intentional"
+        ws_detail = "Local-only mode (web search disabled)"
+    else:
+        from .web_search import load_searxng_url, load_tavily_api_key
+        tavily_en = bool(ws_cfg.get("tavily_enabled", True))
+        searx_en = bool(ws_cfg.get("searxng_enabled", True))
+        tavily_key = load_tavily_api_key()
+        searx_url = load_searxng_url(ws_cfg.get("searxng_url"))
+
+        tavily_ok = bool(tavily_en and tavily_key)
+        searx_ok = False
+        if searx_en and searx_url:
+            sx_code, sx_body, _sx_err = _http_get_json(f"{searx_url}/search?q=hal9000&format=json", timeout=timeout)
+            searx_ok = sx_code == 200 and isinstance(sx_body, dict) and "results" in sx_body
+
+        if tavily_ok and searx_ok:
+            ws_status = "healthy"
+            ws_detail = f"Tavily configured; SearXNG JSON ready at {searx_url}"
+        elif tavily_ok:
+            ws_status = "healthy"
+            ws_detail = f"Tavily configured (SearXNG unreachable at {searx_url})"
+        elif searx_ok:
+            ws_status = "healthy"
+            ws_detail = f"SearXNG JSON ready at {searx_url} (Tavily key not set)"
+        elif not tavily_en and not searx_en:
+            ws_status = "offline_intentional"
+            ws_detail = "All web search providers disabled"
+        else:
+            ws_status = "degraded"
+            ws_detail = f"No live web search provider ready (Tavily key={'set' if tavily_key else 'missing'}, SearXNG={searx_url})"
+
     subsystems = {
         "local_inference": {"status": local_status, "label": "Local model", "detail": local_detail, "model": local_model_id},
         "remote_inference": {"status": remote_status, "label": "Remote model", "detail": remote_detail, "model": remote_model_id},
         "cognition_mcp": {"status": cog_status, "label": "Cognition MCP", "detail": cog_detail},
+        "web_search": {"status": ws_status, "label": "Web search", "detail": ws_detail},
         "stt": {"status": stt_status, "label": "Speech-to-text", "detail": stt_detail},
         "tts": {"status": tts_status, "label": "Text-to-speech", "detail": tts_detail},
         "memory": {"status": mem_status, "label": "Memory (E5/Qdrant)", "detail": mem_detail},

@@ -155,12 +155,26 @@ class SilentChatWindow(Adw.ApplicationWindow):
         self._streaming_text: str = ""
         self._history_offset: int = 0
         self._seen_turns: set[tuple[str, str]] = set()
-        self._stick_to_bottom: bool = False
+        self._stick_to_bottom: bool = True
+        self._programmatic_scroll: bool = False
+        self._scroll_timeout_id: Optional[int] = None
         self._lens_path = _resolve_lens_icon_path()
 
         self._install_css()
         self._build_ui()
         self.connect("close-request", self._on_close_request)
+
+        # F9 stops HAL speaking immediately so the user can speak
+        win_key_ctrl = Gtk.EventControllerKey.new()
+        win_key_ctrl.connect("key-pressed", self._on_window_key_pressed)
+        self.add_controller(win_key_ctrl)
+
+    def _on_window_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if keyval == Gdk.KEY_F9:
+            from ..ipc.protocol import MessageType
+            self.send_cmd(MessageType.CMD_STOP_SPEAKING, {})
+            return True
+        return False
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -221,7 +235,10 @@ class SilentChatWindow(Adw.ApplicationWindow):
         self._scroller.set_vexpand(True)
         self._scroller.set_hexpand(True)
         self._scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._scroller.get_vadjustment().connect("notify::upper", self._on_vadjustment_upper_changed)
+        vadj = self._scroller.get_vadjustment()
+        vadj.connect("notify::upper", self._on_vadjustment_bounds_changed)
+        vadj.connect("notify::page-size", self._on_vadjustment_bounds_changed)
+        vadj.connect("value-changed", self._on_vadjustment_value_changed)
 
         self._history_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._history_container.set_margin_top(8)
@@ -358,20 +375,47 @@ class SilentChatWindow(Adw.ApplicationWindow):
 
     def _is_near_bottom(self) -> bool:
         adj = self._scroller.get_vadjustment()
-        return (adj.get_upper() - adj.get_page_size() - adj.get_value()) < 60.0
+        return (adj.get_upper() - adj.get_page_size() - adj.get_value()) < 120.0
 
-    def _on_vadjustment_upper_changed(self, adj: Gtk.Adjustment, _pspec: Any) -> None:
+    def _apply_scroll_bottom(self) -> None:
+        adj = self._scroller.get_vadjustment()
+        target = max(0.0, adj.get_upper() - adj.get_page_size())
+        self._programmatic_scroll = True
+        try:
+            adj.set_value(target)
+        finally:
+            self._programmatic_scroll = False
+
+    def _on_vadjustment_bounds_changed(self, _adj: Gtk.Adjustment, _pspec: Any) -> None:
         if self._stick_to_bottom:
-            adj.set_value(max(0.0, adj.get_upper() - adj.get_page_size()))
-            self._stick_to_bottom = False
+            self._apply_scroll_bottom()
+
+    def _on_vadjustment_value_changed(self, adj: Gtk.Adjustment) -> None:
+        if self._programmatic_scroll:
+            return
+        # Follow user intent: stay pinned at bottom unless user scrolls well above it.
+        self._stick_to_bottom = (adj.get_upper() - adj.get_page_size() - adj.get_value()) < 120.0
 
     def _scroll_to_bottom(self) -> None:
         self._stick_to_bottom = True
-        def _do() -> bool:
-            adj = self._scroller.get_vadjustment()
-            adj.set_value(max(0.0, adj.get_upper() - adj.get_page_size()))
+        def _do_idle() -> bool:
+            if self._stick_to_bottom:
+                self._apply_scroll_bottom()
             return False
-        GLib.idle_add(_do)
+
+        def _do_settled() -> bool:
+            self._scroll_timeout_id = None
+            if self._stick_to_bottom:
+                self._apply_scroll_bottom()
+            return False
+
+        GLib.idle_add(_do_idle)
+        if self._scroll_timeout_id is not None:
+            try:
+                GLib.source_remove(self._scroll_timeout_id)
+            except Exception:
+                pass
+        self._scroll_timeout_id = GLib.timeout_add(80, _do_settled)
 
     def _make_bubble_row(self, role: str, text: str) -> tuple[Gtk.Box, Gtk.Label]:
         is_user = role == "user"
@@ -396,16 +440,13 @@ class SilentChatWindow(Adw.ApplicationWindow):
         row.append(bubble)
         return row, lbl
 
-    def append_message(self, role: str, text: str, *, prepend: bool = False) -> Gtk.Label:
+    def append_message(self, role: str, text: str, *, prepend: bool = False, force_scroll: bool = False) -> Gtk.Label:
         clean = (text or "").strip()
         key = (role, clean)
-        if not prepend and clean and key in self._seen_turns:
-            # Avoid duplicating turns already rendered
-            pass
         if clean:
             self._seen_turns.add(key)
 
-        auto_scroll = self._is_near_bottom()
+        auto_scroll = force_scroll or self._stick_to_bottom or self._is_near_bottom()
         row, lbl = self._make_bubble_row(role, clean)
         if prepend:
             first = self._messages_box.get_first_child()
@@ -435,9 +476,14 @@ class SilentChatWindow(Adw.ApplicationWindow):
         self._load_more_btn.set_visible(bool(has_more))
 
         if prepend:
+            self._stick_to_bottom = False
             def _restore_scroll() -> bool:
                 new_upper = adj.get_upper()
-                adj.set_value(old_val + max(0.0, new_upper - old_upper))
+                self._programmatic_scroll = True
+                try:
+                    adj.set_value(old_val + max(0.0, new_upper - old_upper))
+                finally:
+                    self._programmatic_scroll = False
                 return False
             GLib.idle_add(_restore_scroll)
         else:
@@ -446,24 +492,60 @@ class SilentChatWindow(Adw.ApplicationWindow):
     def handle_chat_chunk(self, message_id: str, chunk: str) -> None:
         if not chunk:
             return
+        if self._active_msg_id and message_id and message_id != self._active_msg_id and self._generating:
+            return
         if self._streaming_label is None or self._active_msg_id != message_id:
             self._active_msg_id = message_id
             self._streaming_text = ""
-            self._streaming_label = self.append_message("assistant", "")
+            self._streaming_label = self.append_message("assistant", "", force_scroll=True)
             self._set_generating(True)
 
-        auto_scroll = self._is_near_bottom()
+        auto_scroll = self._stick_to_bottom or self._is_near_bottom()
         self._streaming_text += chunk
         self._streaming_label.set_markup(markdown_to_pango(self._streaming_text))
         if auto_scroll:
             self._scroll_to_bottom()
 
-    def handle_chat_done(self, message_id: str, text: str) -> None:
-        if self._streaming_label is not None and text:
-            self._streaming_label.set_markup(markdown_to_pango(text))
-            self._seen_turns.add(("assistant", text.strip()))
-        elif text and ("assistant", text.strip()) not in self._seen_turns:
-            self.append_message("assistant", text)
+    def handle_chat_done(
+        self,
+        message_id: str,
+        text: str,
+        *,
+        cancelled: bool = False,
+        evidence: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        # Ignore stale completion events from an earlier cancelled turn when a newer message is active.
+        if self._active_msg_id and message_id and message_id != self._active_msg_id:
+            return
+        clean = (text or "").strip()
+        if self._streaming_label is not None and clean:
+            self._streaming_label.set_markup(markdown_to_pango(clean))
+            self._seen_turns.add(("assistant", clean))
+            if evidence:
+                parent_bubble = self._streaming_label.get_parent()
+                if isinstance(parent_bubble, Gtk.Box):
+                    expander = Gtk.Expander(label=f"Sources ({len(evidence)})")
+                    ev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                    ev_box.set_margin_top(4)
+                    for item in evidence:
+                        url = str(item.get("url") or item.get("source") or "").strip()
+                        if not url:
+                            continue
+                        title = str(item.get("title") or url[:50]).strip()
+                        link_btn = Gtk.LinkButton.new_with_label(url, title)
+                        link_btn.set_halign(Gtk.Align.START)
+                        ev_box.append(link_btn)
+                    expander.set_child(ev_box)
+                    parent_bubble.append(expander)
+            if self._stick_to_bottom or self._is_near_bottom():
+                self._scroll_to_bottom()
+        elif clean and ("assistant", clean) not in self._seen_turns:
+            self.append_message("assistant", clean, force_scroll=True)
+        elif self._streaming_label is not None and not clean and not cancelled:
+            fallback = "I did not receive a response from the inference backend. Please try again."
+            self._streaming_label.set_markup(markdown_to_pango(fallback))
+            if self._stick_to_bottom or self._is_near_bottom():
+                self._scroll_to_bottom()
         self._streaming_label = None
         self._streaming_text = ""
         self._active_msg_id = None
@@ -519,7 +601,9 @@ class SilentChatWindow(Adw.ApplicationWindow):
         self._input_buf.set_text("")
         msg_id = f"chat_{time.monotonic_ns()}"
         self._active_msg_id = msg_id
-        self.append_message("user", text)
+        self._streaming_label = None
+        self._streaming_text = ""
+        self.append_message("user", text, force_scroll=True)
         self._set_generating(True)
         from ..ipc.protocol import MessageType
         self.send_cmd(MessageType.CMD_SEND_CHAT_MESSAGE, {"text": text, "message_id": msg_id})

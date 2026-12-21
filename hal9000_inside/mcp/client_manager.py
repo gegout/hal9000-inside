@@ -375,8 +375,17 @@ class MCPClientManager:
             })
         return openai_tools
 
-    async def call_tool(self, name: str, arguments: Dict[str, Any], timeout: Optional[float] = None) -> str:
-        """Call an MCP tool with timeout, bounded response size, and automatic restart on crash."""
+    async def call_tool(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        timeout: Optional[float] = None,
+        max_chars: Optional[int] = None,
+    ) -> str:
+        """Call an MCP tool with timeout, bounded response size, and automatic restart on crash.
+
+        Pass ``max_chars=0`` when the caller parses structured JSON and summarizes it itself.
+        """
         if name not in self._tools_map:
             raise KeyError(f"MCP tool '{name}' not found.")
 
@@ -420,9 +429,10 @@ class MCPClientManager:
                 texts.append(str(content))
         combined = "\n".join(texts)
 
-        # Enforce bounded result size
-        if len(combined) > self.max_result_chars:
-            combined = combined[:self.max_result_chars] + f"\n... [Result truncated to {self.max_result_chars} characters]"
+        # Enforce bounded result size (max_chars=0 disables truncation for structured JSON parsers)
+        char_limit = self.max_result_chars if max_chars is None else max_chars
+        if char_limit > 0 and len(combined) > char_limit:
+            combined = combined[:char_limit] + f"\n... [Result truncated to {char_limit} characters]"
         return combined
 
     async def close(self):

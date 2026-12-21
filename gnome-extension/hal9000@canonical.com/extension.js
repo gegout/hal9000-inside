@@ -1451,6 +1451,8 @@ class Hal9000Indicator extends PanelMenu.Button {
         this._state.chat_streaming = false;
         this._state.user_speech_active = false;
         this._state.mic_capturing = false;
+        this._state.turn_id = 0;
+        this._state.task_revision = 0;
         this._state.health = {
             overall: 'unknown',
             summary: 'HAL 9000 is stopped',
@@ -1468,9 +1470,9 @@ class Hal9000Indicator extends PanelMenu.Button {
         const payload = msg.payload || {};
 
         if (type === 'SNAPSHOT' && payload.status) {
-            this._applyStatus(payload.status);
+            this._applyStatus(payload.status, {isSnapshot: true});
         } else if (type === 'ACK' && payload.status && typeof payload.status === 'object') {
-            this._applyStatus(payload.status);
+            this._applyStatus(payload.status, {force: true});
         } else if (type === 'EVT_STATUS') {
             this._applyStatus(payload);
         } else if (type === 'EVT_HEALTH') {
@@ -1483,16 +1485,21 @@ class Hal9000Indicator extends PanelMenu.Button {
         }
     }
 
-    _applyStatus(status) {
+    _applyStatus(status, {isSnapshot = false, force = false} = {}) {
         this._state.connected = true;
 
-        // Reject obsolete turn_id updates when a newer turn is already active
-        if (typeof status.turn_id === 'number' && status.turn_id < this._state.turn_id)
-            return;
-        if (typeof status.turn_id === 'number')
-            this._state.turn_id = status.turn_id;
-        if (typeof status.task_revision === 'number')
-            this._state.task_revision = Math.max(this._state.task_revision, status.task_revision);
+        if (isSnapshot) {
+            this._state.turn_id = typeof status.turn_id === 'number' ? status.turn_id : 0;
+            this._state.task_revision = typeof status.task_revision === 'number' ? status.task_revision : 0;
+        } else {
+            // Reject obsolete turn_id updates when a newer turn is already active (never reject explicit ACKs)
+            if (!force && typeof status.turn_id === 'number' && status.turn_id < this._state.turn_id)
+                return;
+            if (typeof status.turn_id === 'number')
+                this._state.turn_id = Math.max(this._state.turn_id, status.turn_id);
+            if (typeof status.task_revision === 'number')
+                this._state.task_revision = Math.max(this._state.task_revision, status.task_revision);
+        }
 
         if (typeof status.enabled === 'boolean')
             this._state.enabled = status.enabled;
@@ -1706,15 +1713,16 @@ class Hal9000Indicator extends PanelMenu.Button {
         // Sync menu switches & lock icons cleanly
         this._syncingSwitches = true;
         try {
-            this._enabledSwitch.setToggleState(connected && this._state.enabled);
-            this._speakerSwitch.setToggleState(silentChat ? false : (connected && !this._state.is_muted));
-            this._micSwitch.setToggleState(silentChat ? false : (connected && this._state.mic_enabled));
-            this._sleepSwitch.setToggleState(silentChat ? false : sleeping);
+            const enabled = connected && this._state.enabled;
+            this._enabledSwitch.setToggleState(enabled);
+            this._speakerSwitch.setToggleState((!enabled || silentChat) ? false : !this._state.is_muted);
+            this._micSwitch.setToggleState((!enabled || silentChat) ? false : this._state.mic_enabled);
+            this._sleepSwitch.setToggleState((!enabled || silentChat) ? false : sleeping);
 
             this._enabledSwitch.reactive = connected;
-            this._speakerSwitch.reactive = connected && !silentChat;
-            this._micSwitch.reactive = connected && !silentChat;
-            this._sleepSwitch.reactive = connected && !silentChat;
+            this._speakerSwitch.reactive = enabled && !silentChat;
+            this._micSwitch.reactive = enabled && !silentChat;
+            this._sleepSwitch.reactive = enabled && !silentChat;
 
             if (this._speakerSwitch._lockIcon)
                 this._speakerSwitch._lockIcon.visible = silentChat;

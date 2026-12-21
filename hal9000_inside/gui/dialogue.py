@@ -37,6 +37,13 @@ class DialogueView(Gtk.Box):
         self.scrolled.set_vexpand(True)
         self.scrolled.set_hexpand(True)
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._stick_to_bottom = True
+        self._programmatic_scroll = False
+        self._scroll_timeout_id: Optional[int] = None
+        vadj = self.scrolled.get_vadjustment()
+        vadj.connect("notify::upper", self._on_vadjustment_bounds_changed)
+        vadj.connect("notify::page-size", self._on_vadjustment_bounds_changed)
+        vadj.connect("value-changed", self._on_vadjustment_value_changed)
         self.append(self.scrolled)
 
         self.turns_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -134,15 +141,59 @@ class DialogueView(Gtk.Box):
 
         self.turns_box.append(row_card)
 
-        # Auto-scroll to bottom if near end
+        # Auto-scroll to bottom if pinned or near end
+        if self._stick_to_bottom or self._is_near_bottom():
+            self._scroll_to_bottom()
+
+    def _is_near_bottom(self) -> bool:
         adj = self.scrolled.get_vadjustment()
-        if adj.get_upper() - adj.get_value() - adj.get_page_size() < 100:
-            GLib.idle_add(lambda: adj.set_value(adj.get_upper() - adj.get_page_size()) or False)
+        return (adj.get_upper() - adj.get_value() - adj.get_page_size()) < 120.0
+
+    def _apply_scroll_bottom(self) -> None:
+        adj = self.scrolled.get_vadjustment()
+        target = max(0.0, adj.get_upper() - adj.get_page_size())
+        self._programmatic_scroll = True
+        try:
+            adj.set_value(target)
+        finally:
+            self._programmatic_scroll = False
+
+    def _on_vadjustment_bounds_changed(self, _adj: Gtk.Adjustment, _pspec: Any) -> None:
+        if self._stick_to_bottom:
+            self._apply_scroll_bottom()
+
+    def _on_vadjustment_value_changed(self, adj: Gtk.Adjustment) -> None:
+        if self._programmatic_scroll:
+            return
+        self._stick_to_bottom = (adj.get_upper() - adj.get_value() - adj.get_page_size()) < 120.0
+
+    def _scroll_to_bottom(self) -> None:
+        self._stick_to_bottom = True
+
+        def _do_idle() -> bool:
+            if self._stick_to_bottom:
+                self._apply_scroll_bottom()
+            return False
+
+        def _do_settled() -> bool:
+            self._scroll_timeout_id = None
+            if self._stick_to_bottom:
+                self._apply_scroll_bottom()
+            return False
+
+        GLib.idle_add(_do_idle)
+        if self._scroll_timeout_id is not None:
+            try:
+                GLib.source_remove(self._scroll_timeout_id)
+            except Exception:
+                pass
+        self._scroll_timeout_id = GLib.timeout_add(80, _do_settled)
 
     def _on_send_clicked(self, widget) -> None:
         text = self.entry_text.get_text().strip()
         if text:
             self.entry_text.set_text("")
+            self._stick_to_bottom = True
             self.send_cmd("CMD_INJECT_UTTERANCE", {"text": text})
             self.add_turn({
                 "role": "user",

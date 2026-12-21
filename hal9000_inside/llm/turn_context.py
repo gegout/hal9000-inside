@@ -117,7 +117,8 @@ SHARING_INFO_PATTERNS = [
 RESEARCH_NEED_PATTERNS = [
     r"\b(compare|comparison|versus|vs\.?|difference between)\b",
     r"\b(release cadence|latest release|documentation|specifications|kernel version)\b",
-    r"\b(search|look up|find out|check the databanks|who was|when was|research|investigate|verify|sources|evidence|studies|papers|literature)\b",
+    r"\b(search(?:\s+(?:on\s+)?the\s+(?:internet|web)|(?:\s+online))?|internet\s+search|web\s+search|look\s+up(?:\s+online)?|find\s+out|check\s+the\s+databanks|check(?:\s+on)?\s+(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange)|the\s+(?:internet|web))|wikipedia|wikidata|arxiv|tavily|searxng|more\s+(?:pages|articles|results)|next\s+(?:pages|articles|results)|top\s+\d+\s+(?:pages|articles|results)|\d+\s+(?:wikipedia\s+)?(?:pages|articles|results)|who\s+was|when\s+was|research|investigate|verify|sources|evidence|studies|papers|literature)\b",
+    r"\b(latest\s+news|breaking\s+news|today'?s\s+news|recent\s+news|current\s+(?:price|version|release|status|weather)|latest\s+(?:version|release|update|announcement)|recently\s+released|what\s+happened\s+(?:today|recently|this\s+week)|weather\s+in\b)\b",
     r"\b(ubuntu|linux|red hat|fedora|canonical|spinoza|stoic|postgresql|kubernetes|btrfs|zfs|openzfs|openvino|vulkan|arc gpu|intel core ultra)\b",
     r"\b(brittany|bretagne|glénan|glenan|saint-malo|st-malo|crozon|brest|ouessant|ushant|shipwreck|dive site|scuba|tidal current|thermokline)\b",
     r"\b(crispr|superconductor|lk-99|hubble tension|dark energy|hydrothermal vent|exoplanet|jwst|biosignature|k2-18b|dimethyl sulfide|conflicting studies)\b",
@@ -246,7 +247,7 @@ def determine_research_need(utterance: str, purpose: str) -> bool:
     # unless the user explicitly asks to research/search/verify external sources.
     has_explicit_research_verb = bool(
         re.search(
-            r"\b(research|search(?:\s+for|\s+instead)?|investigate|look\s+up|find\s+out|check\s+the\s+databanks|verify\s+sources|what\s+do\s+(?:current\s+)?(?:studies|sources|papers|records)\s+say|revise\s+(?:that|the)\s+search|resume\s+(?:our|the)\s+(?:original\s+)?(?:investigation|search|research))\b",
+            r"\b(research|search(?:\s+for|\s+instead|\s+on|\s+the\s+(?:internet|web)|\s+online)?|internet\s+search|web\s+search|investigate|look\s+up|find\s+out|check\s+the\s+databanks|check(?:\s+on)?\s+(?:wikipedia|wikidata|arxiv|stack\s*(?:overflow|exchange)|the\s+(?:internet|web))|on\s+(?:wikipedia|the\s+(?:internet|web))|tavily|searxng|more\s+(?:pages|articles|results)|next\s+(?:pages|articles|results)|verify\s+sources|what\s+do\s+(?:current\s+)?(?:studies|sources|papers|records)\s+say|revise\s+(?:that|the)\s+search|resume\s+(?:our|the)\s+(?:original\s+)?(?:investigation|search|research))\b",
             clean,
         )
     )

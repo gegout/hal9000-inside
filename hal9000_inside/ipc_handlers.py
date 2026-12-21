@@ -235,6 +235,7 @@ async def handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
 
     elif m_type == MessageType.CMD_STOP_SPEAKING:
         abort_ns = self.abort_active_speech("manual_stop_speaking")
+        self._last_speech_time = time.monotonic()
         self.indicator_resolver.set_speaking(False)
         if hasattr(self, "ipc_server") and self.ipc_server is not None:
             self.ipc_server.broadcast_event(
@@ -344,7 +345,7 @@ async def handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
             turns = turns[-limit:]
         except Exception:
             pass
-        return {"turns": turns, "has_more": len(turns) >= limit}
+        return {"turns": turns, "has_more": len(turns) >= limit, "offset": offset}
 
     elif m_type == MessageType.CMD_RUN_DOCTOR:
         from .health import trigger_background_doctor_refresh
@@ -396,6 +397,15 @@ async def handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
             if "system_prompt" in updates["persona"]:
                 custom_prompt = str(updates["persona"]["system_prompt"] or "").strip()
                 self.system_prompt = custom_prompt or HAL9000_SYSTEM_PROMPT
+        if "engine.web_search" in updates or ("engine" in updates and isinstance(updates.get("engine"), dict) and "web_search" in updates["engine"]):
+            try:
+                from .web_search import build_web_search_router
+                self.config = saved_cfg
+                self.web_search = build_web_search_router(saved_cfg)
+                if hasattr(self, "second_thought") and self.second_thought is not None:
+                    self.second_thought.web_search = self.web_search
+            except Exception as ws_exc:
+                logger.debug(f"Web search live reload warning: {ws_exc}")
         if "desktop" in updates and isinstance(updates["desktop"], dict):
             self.desktop_config.update(updates["desktop"])
             self.voice_meter.configure(
@@ -447,38 +457,97 @@ async def handle_ipc_command(self, msg: Any) -> Dict[str, Any]:
 
 async def process_text_turn(self, user_text: str) -> None:
     """Process a text turn initiated from the desktop GUI."""
-    if not user_text or self.is_sleeping:
+    if not user_text:
         return
+    if getattr(self, "is_sleeping", False):
+        try:
+            self.sleep_manager.request_wake()
+            await self.wake_from_sleep()
+        except Exception as exc:
+            logger.debug(f"Could not wake HAL for GUI text turn: {exc}")
     self.scheduler.on_turn_start()
     self._turn_active = True
     try:
+        from .llm.prompts import build_conversation_messages
+
         # Emit dialogue turn to GUI
         if hasattr(self, "ipc_server") and self.ipc_server is not None:
             self.ipc_server.broadcast_event(
                 "EVT_DIALOGUE",
                 {"role": "user", "text": user_text, "ts": time.time()},
             )
-        # Route and generate response
-        resp_stream = self.router.stream_chat([{"role": "user", "content": user_text}])
-        full_reply = []
-        async for chunk in resp_stream:
-            delta = chunk.get("delta", "")
-            if delta:
-                full_reply.append(delta)
-        reply_text = "".join(full_reply).strip()
-        if reply_text:
-            self.ui.show_hal_reply(reply_text)
-            if hasattr(self, "ipc_server") and self.ipc_server is not None:
-                self.ipc_server.broadcast_event(
-                    "EVT_DIALOGUE",
-                    {"role": "assistant", "text": reply_text, "ts": time.time(), "delivery_status": "completed"},
-                )
-            # Play speech
+
+        try:
+            if not self.current_episode_id:
+                self.current_episode_id = self.memory.start_episode(topic_summary="Unified voice & chat session")
+            self.memory.record_turn("user", user_text, session_id=self.current_episode_id or "default")
+        except Exception as exc:
+            logger.debug(f"GUI text turn user persistence warning: {exc}")
+
+        recent_turns = []
+        try:
+            recent_turns = await asyncio.to_thread(self.memory.get_recent_turns, 8)
+            if recent_turns and recent_turns[-1].get("role") == "user" and recent_turns[-1].get("content", "").strip() == user_text:
+                recent_turns = recent_turns[:-1]
+        except Exception:
+            pass
+
+        messages = build_conversation_messages(
+            remote_context=self.context_manager.remote_context,
+            local_context=self.context_manager.local_context,
+            recent_turns=recent_turns,
+            user_question=user_text,
+            kv_cache_friendly=True,
+            silent_chat=bool(self.silent_chat.active),
+        )
+
+        from hal9000_inside.cognition.mcp_routing import handle_mcp_routing_command
+        avail_mcp = list(getattr(getattr(self, "mcp", None), "_sessions", {}).keys())
+        routing_reply = handle_mcp_routing_command(user_text, self.memory, available_servers=avail_mcp)
+        if routing_reply:
+            reply_text = routing_reply
+        else:
+            # Route and generate response via LLMRouter.stream_response (with generate fallback)
+            target = (
+                self.router
+                if hasattr(self.router, "stream_response")
+                else (getattr(self.router, "local_client", None) or self.router)
+            )
+            full_reply: List[str] = []
+            async for chunk in target.stream_response(messages, max_tokens=512, temperature=0.2):
+                if chunk:
+                    full_reply.append(str(chunk))
+            reply_text = "".join(full_reply).strip()
+            if not reply_text and hasattr(self.router, "generate"):
+                res, _, _ = await self.router.generate(messages, max_tokens=512, temperature=0.2)
+                reply_text = str(res.get("content", "") if isinstance(res, dict) else (res or "")).strip()
+            if not reply_text:
+                reply_text = "I encountered an inference interruption. Please try again."
+
+        try:
+            self.memory.record_turn("assistant", reply_text, session_id=self.current_episode_id or "default")
+        except Exception as exc:
+            logger.debug(f"GUI text turn assistant persistence warning: {exc}")
+
+        self.ui.show_hal_reply(reply_text)
+        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+            self.ipc_server.broadcast_event(
+                "EVT_DIALOGUE",
+                {"role": "assistant", "text": reply_text, "ts": time.time(), "delivery_status": "completed"},
+            )
+        # Play speech only in Vocal mode
+        if not self.silent_chat.active:
             loop = asyncio.get_running_loop()
             pcm = await loop.run_in_executor(None, self.tts.synthesize_raw_pcm, reply_text)
             await loop.run_in_executor(None, self.playback.play_pcm, pcm)
     except Exception as e:
-        logger.debug(f"Error processing GUI text turn: {e}")
+        logger.warning(f"Error processing GUI text turn: {e}")
+        fallback = "I encountered an error while generating a response. Please try again."
+        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+            self.ipc_server.broadcast_event(
+                "EVT_DIALOGUE",
+                {"role": "assistant", "text": fallback, "ts": time.time(), "delivery_status": "completed"},
+            )
     finally:
         self._turn_active = False
         self.scheduler.on_turn_end()
@@ -502,96 +571,157 @@ async def process_silent_chat_turn(self, user_text: str, message_id: str) -> Non
     self.indicator_resolver.start_thinking(turn_seq)
     self._emit_indicator_status()
 
-    try:
-        if not self.current_episode_id:
-            self.current_episode_id = self.memory.start_episode(topic_summary="Unified voice & silent chat session")
-        self.memory.record_turn("user", user_text, session_id=self.current_episode_id or "default")
-    except Exception as exc:
-        logger.debug(f"Silent chat user turn persistence warning: {exc}")
-    log_dialogue_turn("user", user_text, status="silent_chat")
-
-    if hasattr(self, "ipc_server") and self.ipc_server is not None:
-        self.ipc_server.broadcast_event(
-            MessageType.EVT_DIALOGUE,
-            {"speaker": "You", "role": "user", "text": user_text, "channel": "text", "ts": time.time()},
-        )
-
-    async def _sc_search():
-        try:
-            deadline_sec = max(0.05, float(self.retrieval_deadline_ms) / 1000.0)
-            return await asyncio.wait_for(
-                asyncio.to_thread(self.memory.search, user_text, 4),
-                timeout=deadline_sec,
-            )
-        except Exception:
-            return []
-
-    async def _sc_recent():
-        try:
-            return await asyncio.to_thread(self.memory.get_recent_turns, 8)
-        except Exception:
-            return []
-
-    memories, recent_turns = await asyncio.gather(_sc_search(), _sc_recent())
-
-    history_turns = recent_turns
-    if (
-        history_turns
-        and history_turns[-1].get("role") == "user"
-        and history_turns[-1].get("content", "").strip() == user_text
-    ):
-        history_turns = history_turns[:-1]
-
-    custom_persona = (
-        self.system_prompt
-        if (
-            self.system_prompt
-            and self.system_prompt != HAL9000_SYSTEM_PROMPT
-            and "spoken sentences" not in self.system_prompt.lower()
-        )
-        else None
-    )
-    persona_state_text = self.persona_store.format_for_prompt() if hasattr(self, "persona_store") else ""
-    messages = build_conversation_messages(
-        remote_context=self.context_manager.remote_context,
-        local_context=self.context_manager.local_context,
-        persona=custom_persona,
-        memories=memories,
-        recent_turns=history_turns,
-        user_question=user_text,
-        persona_state=persona_state_text,
-        kv_cache_friendly=True,
-        silent_chat=True,
-    )
-
-    target = (
-        self.router
-        if hasattr(self.router, "stream_response")
-        else (getattr(self.router, "local_client", None) or self.router)
-    )
     full_reply = ""
     cancelled = False
     try:
-        self.indicator_resolver.set_chat_streaming(True)
-        self._emit_indicator_status()
-        async for chunk in target.stream_response(
-            messages,
-            max_tokens=1024,
-            temperature=0.2,
-            cancel_scope=cancel_scope,
-        ):
+        if getattr(self, "is_sleeping", False):
+            try:
+                self.sleep_manager.request_wake()
+                await self.wake_from_sleep()
+            except Exception as exc:
+                logger.debug(f"Silent chat wake warning: {exc}")
+
+        try:
+            if not self.current_episode_id:
+                self.current_episode_id = self.memory.start_episode(topic_summary="Unified voice & silent chat session")
+            self.memory.record_turn("user", user_text, session_id=self.current_episode_id or "default")
+        except Exception as exc:
+            logger.debug(f"Silent chat user turn persistence warning: {exc}")
+        log_dialogue_turn("user", user_text, status="silent_chat")
+
+        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+            self.ipc_server.broadcast_event(
+                MessageType.EVT_DIALOGUE,
+                {"speaker": "You", "role": "user", "text": user_text, "channel": "text", "ts": time.time()},
+            )
+
+        from hal9000_inside.cognition.mcp_routing import handle_mcp_routing_command
+        avail_mcp = list(getattr(getattr(self, "mcp", None), "_sessions", {}).keys())
+        routing_reply = handle_mcp_routing_command(user_text, self.memory, available_servers=avail_mcp)
+        if routing_reply:
+            full_reply = routing_reply
+            if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                self.ipc_server.broadcast_event(
+                    MessageType.EVT_CHAT_CHUNK,
+                    {"message_id": message_id, "turn_id": turn_id, "chunk": routing_reply},
+                )
+        else:
+            async def _sc_search():
+                try:
+                    deadline_sec = max(0.05, float(self.retrieval_deadline_ms) / 1000.0)
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(self.memory.search, user_text, 4),
+                        timeout=deadline_sec,
+                    )
+                except Exception:
+                    return []
+
+            async def _sc_recent():
+                try:
+                    return await asyncio.to_thread(self.memory.get_recent_turns, 8)
+                except Exception:
+                    return []
+
+            memories, recent_turns = await asyncio.gather(_sc_search(), _sc_recent())
+
+            history_turns = recent_turns
+            if (
+                history_turns
+                and history_turns[-1].get("role") == "user"
+                and history_turns[-1].get("content", "").strip() == user_text
+            ):
+                history_turns = history_turns[:-1]
+
+            custom_persona = (
+                self.system_prompt
+                if (
+                    self.system_prompt
+                    and self.system_prompt != HAL9000_SYSTEM_PROMPT
+                    and "spoken sentences" not in self.system_prompt.lower()
+                )
+                else None
+            )
+            persona_state_text = self.persona_store.format_for_prompt() if hasattr(self, "persona_store") else ""
+            sc_research_note: Optional[str] = None
+            sc_evidence: List[Dict[str, Any]] = []
+            try:
+                from hal9000_inside.llm.turn_context import classify_conversational_purpose, determine_research_need
+                from hal9000_inside.turn_pipeline import (
+                    _consume_pending_web_search_offer,
+                    _run_foreground_knowledge_precheck,
+                )
+                sc_confirmed_offer = _consume_pending_web_search_offer(self, user_text)
+                sc_purpose = classify_conversational_purpose(user_text)
+                if (
+                    not getattr(self, "local_only", False)
+                    and (sc_confirmed_offer or determine_research_need(user_text, sc_purpose))
+                    and (getattr(self, "web_search", None) is not None or getattr(self, "knowledge", None) is not None)
+                ):
+                    eff_sc_query = f"Search the Internet for {sc_confirmed_offer}" if sc_confirmed_offer else user_text
+                    sc_research_note, _sc_found = await _run_foreground_knowledge_precheck(
+                        self,
+                        eff_sc_query,
+                        current_task=None,
+                        timeout_s=5.0,
+                        resolved_query_text=eff_sc_query,
+                    )
+                    sc_evidence = list(getattr(self, "_last_turn_evidence", []) or [])
+            except Exception as sc_search_exc:
+                logger.debug(f"Silent chat web/knowledge search warning: {sc_search_exc}")
+
+            messages = build_conversation_messages(
+                remote_context=self.context_manager.remote_context,
+                local_context=self.context_manager.local_context,
+                persona=custom_persona,
+                memories=memories,
+                recent_turns=history_turns,
+                user_question=user_text,
+                research_status_note=sc_research_note,
+                persona_state=persona_state_text,
+                kv_cache_friendly=True,
+                silent_chat=True,
+            )
+
+            target = (
+                self.router
+                if hasattr(self.router, "stream_response")
+                else (getattr(self.router, "local_client", None) or self.router)
+            )
+            self.indicator_resolver.set_chat_streaming(True)
+            self._emit_indicator_status()
+            async for chunk in target.stream_response(
+                messages,
+                max_tokens=1024,
+                temperature=0.2,
+                cancel_scope=cancel_scope,
+            ):
+                if cancel_scope.is_cancelled:
+                    cancelled = True
+                    break
+                if chunk:
+                    full_reply += chunk
+                    if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                        self.ipc_server.broadcast_event(
+                            MessageType.EVT_CHAT_CHUNK,
+                            {"message_id": message_id, "turn_id": turn_id, "chunk": chunk},
+                        )
             if cancel_scope.is_cancelled:
                 cancelled = True
-                break
-            if chunk:
-                full_reply += chunk
-                if hasattr(self, "ipc_server") and self.ipc_server is not None:
-                    self.ipc_server.broadcast_event(
-                        MessageType.EVT_CHAT_CHUNK,
-                        {"message_id": message_id, "turn_id": turn_id, "chunk": chunk},
-                    )
-        if cancel_scope.is_cancelled:
-            cancelled = True
+
+            # Non-streaming fallback if stream_response yielded empty without cancellation
+            if not full_reply.strip() and not cancelled and hasattr(self.router, "generate"):
+                try:
+                    res, _, _ = await self.router.generate(messages, max_tokens=1024, temperature=0.2)
+                    fallback_text = str(res.get("content", "") if isinstance(res, dict) else (res or "")).strip()
+                    if fallback_text:
+                        full_reply = fallback_text
+                        if hasattr(self, "ipc_server") and self.ipc_server is not None:
+                            self.ipc_server.broadcast_event(
+                                MessageType.EVT_CHAT_CHUNK,
+                                {"message_id": message_id, "turn_id": turn_id, "chunk": fallback_text},
+                            )
+                except Exception as gen_exc:
+                    logger.warning(f"Silent chat non-streaming fallback error: {gen_exc}")
     except asyncio.CancelledError:
         cancelled = True
     except Exception as exc:
@@ -605,7 +735,16 @@ async def process_silent_chat_turn(self, user_text: str, message_id: str) -> Non
         self._emit_indicator_status()
 
     clean_reply = full_reply.strip()
-    channel = "partial" if (cancelled and clean_reply) else ("text" if clean_reply else "not_delivered")
+    had_model_reply = bool(clean_reply)
+    sc_evidence_out = list(locals().get("sc_evidence") or [])
+    if clean_reply and not sc_evidence_out and not getattr(self, "local_only", False):
+        try:
+            from hal9000_inside.turn_pipeline import _reply_expresses_inability, _reply_offers_web_search
+            if _reply_offers_web_search(clean_reply) or _reply_expresses_inability(clean_reply):
+                self._pending_web_search_offer = {"query": user_text, "ts": time.monotonic()}
+        except Exception:
+            pass
+    channel = "partial" if (cancelled and had_model_reply) else ("text" if had_model_reply else "not_delivered")
     if clean_reply:
         try:
             self.memory.record_turn(
@@ -621,7 +760,14 @@ async def process_silent_chat_turn(self, user_text: str, message_id: str) -> Non
         if hasattr(self, "ipc_server") and self.ipc_server is not None:
             self.ipc_server.broadcast_event(
                 MessageType.EVT_DIALOGUE,
-                {"speaker": "HAL 9000", "role": "assistant", "text": clean_reply, "channel": channel, "ts": time.time()},
+                {
+                    "speaker": "HAL 9000",
+                    "role": "assistant",
+                    "text": clean_reply,
+                    "channel": channel,
+                    "evidence": sc_evidence_out,
+                    "ts": time.time(),
+                },
             )
 
     if hasattr(self, "ipc_server") and self.ipc_server is not None:
@@ -633,6 +779,7 @@ async def process_silent_chat_turn(self, user_text: str, message_id: str) -> Non
                 "text": clean_reply,
                 "channel": channel,
                 "cancelled": cancelled,
+                "evidence": sc_evidence_out,
                 "ts": time.time(),
             },
         )

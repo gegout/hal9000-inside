@@ -84,6 +84,17 @@ class HalWindow(Adw.ApplicationWindow):
         # Hide on close instead of terminating the app/daemon
         self.connect("close-request", self._on_close_request)
 
+        # F9 stops HAL speaking immediately so the user can speak
+        win_key_ctrl = Gtk.EventControllerKey.new()
+        win_key_ctrl.connect("key-pressed", self._on_window_key_pressed)
+        self.add_controller(win_key_ctrl)
+
+    def _on_window_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if keyval == Gdk.KEY_F9:
+            self._send_command(MessageType.CMD_STOP_SPEAKING, {})
+            return True
+        return False
+
     def _add_tab(self, widget: Gtk.Widget, name: str, title: str, icon_name: str) -> None:
         page = self.stack.add_titled(widget, name, title)
         page.set_icon_name(icon_name)
@@ -246,10 +257,12 @@ class HalGuiApp(Adw.Application):
                 elif "silent_chat_active" in payload:
                     self.chat_window.set_silent_chat_confirmed(bool(payload["silent_chat_active"]))
                 if isinstance(payload.get("turns"), list):
+                    req_offset = payload.get("offset")
+                    is_prepend = bool(req_offset > 0) if isinstance(req_offset, int) else (self.chat_window._history_offset > 0)
                     self.chat_window.load_history_turns(
                         payload["turns"],
                         has_more=bool(payload.get("has_more", False)),
-                        prepend=self.chat_window._history_offset > 0,
+                        prepend=is_prepend,
                     )
             return False
 
@@ -258,7 +271,12 @@ class HalGuiApp(Adw.Application):
             return False
 
         if m_type == MessageType.EVT_CHAT_DONE and self.chat_window:
-            self.chat_window.handle_chat_done(str(payload.get("message_id", "")), str(payload.get("text", "")))
+            self.chat_window.handle_chat_done(
+                str(payload.get("message_id", "")),
+                str(payload.get("text", "")),
+                cancelled=bool(payload.get("cancelled", False)),
+                evidence=payload.get("evidence") or [],
+            )
             return False
 
         if m_type == MessageType.EVT_CHAT_MESSAGE and self.chat_window:
