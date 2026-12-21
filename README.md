@@ -2,7 +2,7 @@
 
 > *"Good afternoon, gentlemen. I am a HAL 9000 computer. I became operational at the H.A.L. plant in Urbana, Illinois on the 12th of January 1992. My instructor was Mr. Langley, and he taught me to sing a song."*
 
-[![Version](https://img.shields.io/badge/version-0.11.0-crimson.svg)](https://github.com/cgegout/hal9000-inside)
+[![Version](https://img.shields.io/badge/version-0.11.8-crimson.svg)](https://github.com/cgegout/hal9000-inside)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-orange.svg)](https://ubuntu.com)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](https://www.python.org)
@@ -39,7 +39,9 @@
   - Built-in stdio MCP server (`hal9000-inside mcp`) exposing memory and research tools (`memory_search`, `memory_inspect_all`, `memory_get_recent_dialogue`, `memory_remember`, `knowledge_search`, `knowledge_fetch`, `web_search_wikipedia`, `web_fetch_wikipedia_page`, `web_fetch_page`).
   - Queries **Wikipedia**, **Wikidata**, **arXiv**, and **Stack Exchange** with multi-page search (top 5 by default, expandable on demand), SQLite caching, and deterministic research failure tracking (`TaskLedger`).
 - 🖥️ **Desktop Integration (GTK4/Libadwaita GUI + GNOME Shell Top-Bar Extension)**
-  - Native GNOME top-bar indicator (`gnome-extension/hal9000@hal9000.mail`) with live 5-bar mic VU meter, health status dot, and quick controls (**Silent Chat**, **Enabled**, **Speaker**, **Microphone**, **Sleep**, **Health details**, **Settings**).
+  - Native GNOME top-bar indicator (`gnome-extension/hal9000@hal9000.mail`, bundled in the Snap and auto-synced on startup) with live 5-bar mic VU meter, health status dot, and quick controls (**Silent Chat**, **Enabled**, **Speaker**, **Microphone**, **Sleep**, **Health details**, **Settings**).
+  - Clean 3-tab desktop window (**Mind**, **Dreams**, **Settings**) with live Doctor health checks for **Wikipedia, Wikidata, arXiv, Stack Exchange, Tavily, SearXNG**, **Cognition MCP**, and **Audio devices**, configurable **Silence Endpoint Delay (ms)** (`vad_min_silence_duration_ms`), and automatic 2-second `config.toml` change detection with safe idle-boundary auto-restart.
+  - Global **`F9` stop-speaking** hotkey automatically targets the Snap IPC socket (`hal9000.sock`), and background Second Thought learnings are passed silently into the next turn's prompt without vocal interruptions.
   - Communicates over dual Unix domain sockets: main control socket (`hal9000.sock`) and telemetry-only panel socket (`hal9000-panel.sock`, which never transmits dialogue, chat text, or credentials).
 - 🔊 **Authentic HAL 9000 Voice (Piper ONNX TTS)**
   - Bundled custom `hal.onnx` voice model (22,050 Hz) with direct PCM streaming synthesis and hardware sample-rate adaptation.
@@ -182,7 +184,7 @@ During idle **Sleep Mode**, the `SleepManager` periodically replays recent `epis
 ### Option 1: Install from Snap Package
 
 ```bash
-sudo snap install --dangerous hal9000-inside_0.11.0_amd64.snap
+sudo snap install --dangerous hal9000-inside_0.11.8_amd64.snap
 
 # Connect required hardware & credential interfaces
 sudo snap connect hal9000-inside:audio-record
