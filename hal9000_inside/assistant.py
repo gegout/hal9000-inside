@@ -767,6 +767,46 @@ class Hal9000Assistant:
         last_meter_update = 0.0
         active_turn_task: Optional[asyncio.Task[Any]] = None
 
+        async def _watch_config_file() -> None:
+            """Poll config.toml every 2s and cleanly restart HAL 9000 when modified."""
+            from .config import CONFIG_PATH
+            try:
+                last_mtime = os.path.getmtime(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else None
+            except OSError:
+                last_mtime = None
+            while self.running:
+                await asyncio.sleep(2.0)
+                if not self.running:
+                    break
+                try:
+                    cur_mtime = os.path.getmtime(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else None
+                except OSError:
+                    continue
+                if cur_mtime is not None and last_mtime is not None and cur_mtime != last_mtime:
+                    logger.info("Configuration file changed (%s); waiting for idle boundary to restart HAL 9000...", CONFIG_PATH)
+                    deadline = time.monotonic() + 10.0
+                    while time.monotonic() < deadline and (
+                        self._turn_active
+                        or self.audio_controller.is_playing
+                        or self.vad.is_speaking
+                    ):
+                        await asyncio.sleep(0.2)
+                    logger.info("Restarting HAL 9000 to apply updated configuration...")
+                    self.running = False
+                    try:
+                        capture.stop()
+                    except Exception:
+                        pass
+                    try:
+                        if self.ipc_server is not None:
+                            self.ipc_server.stop()
+                    except Exception:
+                        pass
+                    os.execv(sys.executable, [sys.executable, *sys.argv])
+                last_mtime = cur_mtime
+
+        config_watch_task = asyncio.create_task(_watch_config_file())
+
         async def _run_turn_bg(audio_bytes: bytes, speech_end_ns: int) -> None:
             self.scheduler.on_turn_start()
             self._turn_active = True
@@ -967,6 +1007,7 @@ class Hal9000Assistant:
             pass
         finally:
             self.running = False
+            config_watch_task.cancel()
             capture.stop()
             self.playback.stop()
             await self._flush_background_tasks()
