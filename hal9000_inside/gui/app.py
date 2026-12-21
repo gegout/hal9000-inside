@@ -24,7 +24,6 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .dialogue import DialogueView
 from .dreams import DreamsView
 from .mind import MindView
 from .settings import SettingsView
@@ -43,14 +42,12 @@ class HalWindow(Adw.ApplicationWindow):
         self.set_resizable(True)
 
         # Views
-        self.dialogue_view = DialogueView(send_cmd=self._send_command)
         self.mind_view = MindView(send_cmd=self._send_command)
         self.dreams_view = DreamsView(send_cmd=self._send_command)
         self.settings_view = SettingsView(send_cmd=self._send_command)
 
         # Stack & Switcher
         self.stack = Adw.ViewStack()
-        self._add_tab(self.dialogue_view, "dialogue", "Dialogue", "mail-unread-symbolic")
         self._add_tab(self.mind_view, "mind", "Mind", "system-search-symbolic")
         self._add_tab(self.dreams_view, "dreams", "Dreams", "weather-clear-night-symbolic")
         self._add_tab(self.settings_view, "settings", "Settings", "emblem-system-symbolic")
@@ -312,8 +309,6 @@ class HalGuiApp(Adw.Application):
                 self.window.update_status(status)
                 if self.chat_window:
                     self.chat_window.update_hal_status(status)
-            for turn in payload.get("dialogue", []):
-                self.window.dialogue_view.add_turn(turn)
             mind_events = payload.get("mind", [])
             self.window.mind_view.set_second_thoughts(mind_events)
             dreams = payload.get("dreams", [])
@@ -323,9 +318,6 @@ class HalGuiApp(Adw.Application):
 
         elif m_type == MessageType.EVT_STATUS:
             self.window.update_status(payload)
-
-        elif m_type == MessageType.EVT_DIALOGUE:
-            self.window.dialogue_view.add_turn(payload)
 
         elif m_type == MessageType.EVT_MIND:
             self.window.mind_view.add_event(payload)

@@ -20,12 +20,10 @@ def _has_gtk4() -> bool:
 def test_gtk_views_instantiation():
     from gi.repository import Adw
     Adw.init()
-    from hal9000_inside.gui.dialogue import DialogueView
     from hal9000_inside.gui.dreams import DreamsView
     from hal9000_inside.gui.mind import MindView
     from hal9000_inside.gui.settings import SettingsView
 
-    assert DialogueView() is not None
     assert MindView() is not None
     assert DreamsView() is not None
     assert SettingsView() is not None
