@@ -522,15 +522,23 @@ class SettingsView(Gtk.Box):
                 r.set_subtitle("Checking…")
 
             def _worker() -> None:
-                res = run_doctor_checks(timeout=3.0)
-                subs = res.get("subsystems", {})
+                try:
+                    res = run_doctor_checks(timeout=3.0)
+                    subs = res.get("subsystems", {})
+                    err_msg = None
+                except Exception as exc:
+                    subs = {}
+                    err_msg = str(exc)
 
                 def _apply() -> bool:
                     for k, r in health_rows.items():
-                        info = subs.get(k, {})
-                        st = str(info.get("status") or "unknown").upper()
-                        det = str(info.get("detail") or "")
-                        r.set_subtitle(f"{st} — {det}")
+                        if err_msg:
+                            r.set_subtitle(GLib.markup_escape_text(f"ERROR — {err_msg}"))
+                        else:
+                            info = subs.get(k, {})
+                            st = str(info.get("status") or "unknown").upper()
+                            det = str(info.get("detail") or "")
+                            r.set_subtitle(GLib.markup_escape_text(f"{st} — {det}"))
                     check_btn.set_sensitive(True)
                     return False
 
@@ -655,7 +663,7 @@ class SettingsView(Gtk.Box):
                         health_map = asyncio.run(router.check_all_health(timeout_s=4.0))
                         parts = [f"{name}: {h.status} ({h.detail})" for name, h in health_map.items()]
                         summary = " | ".join(parts)
-                    except ModuleNotFoundError:
+                    except ImportError:
                         from ..health import run_doctor_checks
                         res = run_doctor_checks(timeout=3.0)
                         subs = res.get("subsystems", {})
@@ -669,7 +677,7 @@ class SettingsView(Gtk.Box):
                     summary = f"Connectivity test error: {exc}"
 
                 def _update_ui() -> bool:
-                    health_row.set_subtitle(summary)
+                    health_row.set_subtitle(GLib.markup_escape_text(summary))
                     test_btn.set_sensitive(True)
                     return False
 

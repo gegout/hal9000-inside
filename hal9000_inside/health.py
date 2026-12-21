@@ -53,8 +53,18 @@ def run_doctor_checks(
     `hal9000-inside doctor --json` when HAL is stopped.
     """
     from .config import load_config
-    from .llm.client import load_gemini_api_key, load_openrouter_api_key
-    from .llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL
+    try:
+        from .llm.client import load_gemini_api_key, load_openrouter_api_key
+    except ModuleNotFoundError:
+        def load_gemini_api_key() -> str:
+            return os.environ.get("GEMINI_API_KEY", "").strip()
+        def load_openrouter_api_key() -> str:
+            return os.environ.get("OPENROUTER_API_KEY", "").strip()
+    try:
+        from .llm.router import DEFAULT_LOCAL_ENDPOINT, DEFAULT_LOCAL_MODEL
+    except ModuleNotFoundError:
+        DEFAULT_LOCAL_ENDPOINT = "http://localhost:8336/v1"
+        DEFAULT_LOCAL_MODEL = "gemma4-e4b"
     from .tts import resolve_config_path, resolve_model_path
 
     cfg = config if isinstance(config, dict) else load_config()
